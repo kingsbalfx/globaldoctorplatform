@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { CheckCircle2, Copy, FileUp, Loader2, Mail, Send, Trash2, UserRound } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
+import { CheckCircle2, Copy, FileUp, Loader2, Mail, Send, Trash2, UserRound, Mic, MicOff } from 'lucide-react'
 import { apiFetch } from '../../lib/apiFetch'
 
 const TYPES = ['application/pdf', 'image/png', 'image/jpeg', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']
@@ -45,10 +45,64 @@ function RequestIntakeForm({ onSubmitted }) {
   const [loading, setLoading] = useState(false)
   const [done, setDone] = useState(null)
   const [copied, setCopied] = useState(false)
+  const [voiceState, setVoiceState] = useState('idle')
+  const [voiceNotice, setVoiceNotice] = useState('')
+  const recognitionRef = useRef(null)
 
   const canSubmit = useMemo(() => form.fullName.trim() && validEmail(form.email) && form.complaint.trim() && !loading, [form, loading])
 
   const setField = (key, value) => setForm((current) => ({ ...current, [key]: value }))
+
+  const startVoiceInput = () => {
+    if (voiceState === 'listening') {
+      recognitionRef.current?.stop?.()
+      return
+    }
+    const Recognition = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition)
+    if (!Recognition) {
+      setVoiceNotice('Voice dictation is not supported in this browser. You can type your request instead.')
+      return
+    }
+    const locales = { English: 'en-NG', Hausa: 'ha-NG', Arabic: 'ar-SA', French: 'fr-FR', Yoruba: 'yo-NG', Igbo: 'ig-NG' }
+    const recognition = new Recognition()
+    recognition.lang = locales[form.language] || 'en-US'
+    recognition.continuous = true
+    recognition.interimResults = true
+    recognition.maxAlternatives = 1
+    let finalTranscript = ''
+    recognition.onstart = () => {
+      setVoiceState('listening')
+      setVoiceNotice('Listening. Speak clearly; press Stop when finished.')
+    }
+    recognition.onresult = (event) => {
+      let interim = ''
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const transcript = event.results[index][0]?.transcript || ''
+        if (event.results[index].isFinal) finalTranscript += transcript + ' '
+        else interim += transcript
+      }
+      const nextValue = [form.complaint, finalTranscript, interim].filter(Boolean).join(' ').replace(/\\s+/g, ' ').trim()
+      setField('complaint', nextValue)
+    }
+    recognition.onerror = (event) => {
+      setVoiceState('idle')
+      setVoiceNotice(event.error === 'not-allowed'
+        ? 'Microphone permission was denied. Allow microphone access in your browser settings.'
+        : `Voice dictation stopped: ${event.error || 'unknown error'}.`)
+    }
+    recognition.onend = () => {
+      setVoiceState('idle')
+      recognitionRef.current = null
+      setVoiceNotice('Voice dictation stopped. Review the text before submitting.')
+    }
+    recognitionRef.current = recognition
+    try {
+      recognition.start()
+    } catch (error) {
+      setVoiceState('idle')
+      setVoiceNotice(error.message || 'Could not start voice dictation.')
+    }
+  }
 
   const addFiles = (list) => {
     setError('')
@@ -166,7 +220,17 @@ function RequestIntakeForm({ onSubmitted }) {
       </div>
 
       <label className="space-y-1 text-sm font-semibold text-slate-700">Subject<input value={form.subject} onChange={(event) => setField('subject', event.target.value)} className="w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 outline-none focus:border-brand-400" /></label>
-      <label className="space-y-1 text-sm font-semibold text-slate-700">Request details *<textarea value={form.complaint} onChange={(event) => setField('complaint', event.target.value)} rows={4} className="w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 outline-none focus:border-brand-400" placeholder="Explain what you need help with..." /></label>
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="support-request-details" className="text-sm font-semibold text-slate-700">Request details *</label>
+          <button type="button" onClick={startVoiceInput} className={`inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-bold ${voiceState === 'listening' ? 'bg-red-600 text-white' : 'bg-brand-50 text-brand-700 hover:bg-brand-100'}`}>
+            {voiceState === 'listening' ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+            {voiceState === 'listening' ? 'Stop recording' : 'Speak request'}
+          </button>
+        </div>
+        <textarea id="support-request-details" value={form.complaint} onChange={(event) => setField('complaint', event.target.value)} rows={7} className="w-full resize-y rounded-2xl border border-slate-200 bg-white px-3 py-3 outline-none focus:border-brand-400" placeholder="Type or speak your request. You can resize this box by dragging its lower edge..." />
+        {voiceNotice && <p className="text-xs leading-5 text-slate-500">{voiceNotice}</p>}
+      </div>
 
       <div className="rounded-[1.5rem] border border-dashed border-brand-200 bg-white p-4">
         <label className="flex cursor-pointer flex-col items-center justify-center gap-2 text-center"><FileUp className="h-7 w-7 text-brand-700" /><span className="text-sm font-bold text-slate-900">Upload documents</span><span className="text-xs text-slate-500">PDF, PNG, JPG, JPEG, DOCX. Max 5 files, 2MB each.</span><input type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.docx" onChange={(event) => addFiles(event.target.files)} className="hidden" /></label>
