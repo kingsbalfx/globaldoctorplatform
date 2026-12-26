@@ -228,6 +228,8 @@ function AdvancedHealthOS() {
   const prescriptionRows = passport?.prescriptions || []
   const labRows = passport?.labResults || []
   const visitSummaries = passport?.consultationSummaries || []
+  const passportEvents = passport?.passportEvents || []
+  const carePlanTasks = passport?.carePlanTasks || []
   const clinicalNotes = passport?.clinicalNotes || []
   const consentRows = passport?.consents || []
   const consentHistoryRows = passport?.consentHistory || []
@@ -299,6 +301,20 @@ function AdvancedHealthOS() {
               <h2 className="text-2xl font-black text-slate-900">Health Passport record tables</h2>
               <p className="mt-1 text-sm leading-6 text-slate-500">Structured records behind the timeline. Each table can scroll horizontally on smaller screens.</p>
             </div>
+            <PassportTable title="Health Passport events" rows={passportEvents} columns={[
+              { label: 'Date', render: (row) => shortDate(row.event_at || row.created_at) },
+              { label: 'Event', key: 'event_type' },
+              { label: 'Title', key: 'title' },
+              { label: 'Summary', key: 'summary' },
+              { label: 'Source', render: (row) => [row.source_table, row.source_id].filter(Boolean).join(' · ') || '—' },
+            ]} emptyText="No Passport events found." />
+            <PassportTable title="Care-plan tasks" rows={carePlanTasks} columns={[
+              { label: 'Task', render: (row) => row.title || row.task_type || 'Care task' },
+              { label: 'Details', key: 'details' },
+              { label: 'Due', render: (row) => shortDate(row.due_at) },
+              { label: 'Completed', render: (row) => row.completed ? 'Yes' : 'No' },
+              { label: 'Status', key: 'status' },
+            ]} emptyText="No care-plan tasks found." />
             <PassportTable title="Medication orders" rows={medicineOrders} columns={[
               { label: 'Created', render: (row) => shortDate(row.created_at) },
               { label: 'Diagnosis', key: 'diagnosis' },
