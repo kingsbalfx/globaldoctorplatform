@@ -1,10 +1,10 @@
 -- =====================================================================
 -- GLOBALDOCTORCONNECT PHASE 1–5 ADDITIVE SUPABASE MIGRATION
--- Run after the core platform schema (patients, doctors, facilities, etc.).
--- Idempotent: uses CREATE TABLE IF NOT EXISTS and ADD COLUMN IF NOT EXISTS.
--- Does not delete existing patient data and does not enable RLS policies.
--- Phase 5 includes AI support / summaries. The legacy finance tables are
--- intentionally not part of this clinical Phase 5 migration.
+-- Run AFTER the core platform schema (patients, doctors, facilities, etc.).
+-- Creates all feature tables for Health OS, Clinical Safety, PHC operations,
+-- Compliance, AI summaries, plus support and legacy prescription compatibility.
+-- Idempotent feature-table creation; does not delete clinical/user records.
+-- Does not enable RLS policies. Review and apply production RLS separately.
 -- =====================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -350,6 +350,19 @@ CREATE TABLE IF NOT EXISTS facility_referrals (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Add missing Phase 3 columns when an older core-schema referral table already exists.
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS patient_code TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS from_facility_id TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS to_facility_id TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS specialty TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS urgency TEXT DEFAULT 'routine';
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS referred_by_type TEXT DEFAULT 'facility';
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS referred_by_id TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS accepted_by TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending';
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
 CREATE TABLE IF NOT EXISTS pharmacy_dispense_records (
   id TEXT PRIMARY KEY,
   facility_id TEXT,
@@ -496,12 +509,7 @@ CREATE INDEX IF NOT EXISTS idx_gd_admin_security_steps ON gd_admin_security_step
 
 
  
--- =====================================================================
--- PHASE 2 COMPATIBILITY: LEGACY PRESCRIPTION API
--- The older /api/prescriptions endpoint writes this table. It is separate
--- from the structured medication_orders workflow above.
--- =====================================================================
-
+-- PHASE 2 LEGACY PRESCRIPTION API COMPATIBILITY
 CREATE TABLE IF NOT EXISTS public.prescriptions (
   id TEXT PRIMARY KEY,
   consultation_id TEXT,
@@ -522,7 +530,6 @@ CREATE TABLE IF NOT EXISTS public.prescriptions (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 ALTER TABLE public.prescriptions ADD COLUMN IF NOT EXISTS consultation_id TEXT;
 ALTER TABLE public.prescriptions ADD COLUMN IF NOT EXISTS patient_id TEXT;
 ALTER TABLE public.prescriptions ADD COLUMN IF NOT EXISTS patient_name TEXT;
@@ -539,16 +546,12 @@ ALTER TABLE public.prescriptions ADD COLUMN IF NOT EXISTS notes TEXT;
 ALTER TABLE public.prescriptions ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'sent';
 ALTER TABLE public.prescriptions ADD COLUMN IF NOT EXISTS issued_at TIMESTAMPTZ DEFAULT NOW();
 ALTER TABLE public.prescriptions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
-
 CREATE INDEX IF NOT EXISTS idx_prescriptions_patient_id ON public.prescriptions(patient_id, issued_at DESC);
 CREATE INDEX IF NOT EXISTS idx_prescriptions_doctor_id ON public.prescriptions(doctor_id, issued_at DESC);
 CREATE INDEX IF NOT EXISTS idx_prescriptions_facility_id ON public.prescriptions(facility_id, issued_at DESC);
 CREATE INDEX IF NOT EXISTS idx_prescriptions_consultation_id ON public.prescriptions(consultation_id);
 
--- =====================================================================
--- SUPPORT REQUEST SYSTEM + ASSIGNED STAFF INBOX
--- =====================================================================
-
+-- SUPPORT REQUESTS, MESSAGES, FILES AND STAFF ACCESS
 CREATE TABLE IF NOT EXISTS public.support_tickets (
   id TEXT PRIMARY KEY,
   full_name TEXT NOT NULL,
@@ -566,7 +569,6 @@ CREATE TABLE IF NOT EXISTS public.support_tickets (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS assigned_to TEXT;
 ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS notes TEXT;
 ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS agent_email TEXT;
@@ -584,7 +586,6 @@ CREATE TABLE IF NOT EXISTS public.support_files (
   storage_status TEXT DEFAULT 'stored',
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS public.support_notifications (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES public.support_tickets(id) ON DELETE CASCADE,
@@ -593,7 +594,6 @@ CREATE TABLE IF NOT EXISTS public.support_notifications (
   is_read BOOLEAN DEFAULT FALSE,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS public.support_messages (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES public.support_tickets(id) ON DELETE CASCADE,
@@ -602,7 +602,6 @@ CREATE TABLE IF NOT EXISTS public.support_messages (
   message TEXT NOT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS public.support_staff_access_tokens (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES public.support_tickets(id) ON DELETE CASCADE,
@@ -612,7 +611,6 @@ CREATE TABLE IF NOT EXISTS public.support_staff_access_tokens (
   used_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS public.support_staff_sessions (
   id TEXT PRIMARY KEY,
   staff_email TEXT NOT NULL,
@@ -621,7 +619,6 @@ CREATE TABLE IF NOT EXISTS public.support_staff_sessions (
   revoked_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE INDEX IF NOT EXISTS idx_support_tickets_created_at ON public.support_tickets(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_support_tickets_email ON public.support_tickets(email);
 CREATE INDEX IF NOT EXISTS idx_support_tickets_assigned_to ON public.support_tickets(assigned_to, status);
@@ -632,12 +629,7 @@ CREATE INDEX IF NOT EXISTS idx_support_staff_access_tokens_ticket ON public.supp
 CREATE INDEX IF NOT EXISTS idx_support_staff_access_tokens_expiry ON public.support_staff_access_tokens(expires_at);
 CREATE INDEX IF NOT EXISTS idx_support_staff_sessions_email ON public.support_staff_sessions(staff_email, expires_at);
 
--- =====================================================================
--- PHASE 5 AI SUPPORT / SUMMARY DATA
--- Keep assistant intake separate from clinical records. Do not store
--- raw audio. These tables store text intake, summaries, and safety review.
--- =====================================================================
-
+-- PHASE 5 AI SUPPORT / CLINICAL SUMMARY DATA (no raw audio is stored)
 CREATE TABLE IF NOT EXISTS public.gd_assistant_intakes (
   id TEXT PRIMARY KEY,
   patient_id TEXT,
@@ -650,7 +642,6 @@ CREATE TABLE IF NOT EXISTS public.gd_assistant_intakes (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS public.gd_staff_summaries (
   id TEXT PRIMARY KEY,
   patient_id TEXT,
@@ -661,7 +652,6 @@ CREATE TABLE IF NOT EXISTS public.gd_staff_summaries (
   reviewer_type TEXT DEFAULT 'staff',
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS public.gd_support_summaries (
   id TEXT PRIMARY KEY,
   request_id TEXT,
@@ -671,7 +661,6 @@ CREATE TABLE IF NOT EXISTS public.gd_support_summaries (
   urgency TEXT DEFAULT 'normal',
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS public.gd_safety_reviews (
   id TEXT PRIMARY KEY,
   user_id TEXT,
@@ -681,14 +670,10 @@ CREATE TABLE IF NOT EXISTS public.gd_safety_reviews (
   reviewer_note TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
-
 CREATE INDEX IF NOT EXISTS idx_gd_assistant_intakes_patient ON public.gd_assistant_intakes(patient_id, patient_code);
 CREATE INDEX IF NOT EXISTS idx_gd_staff_summaries_patient ON public.gd_staff_summaries(patient_id, patient_code, summary_type);
 CREATE INDEX IF NOT EXISTS idx_gd_support_summaries_request ON public.gd_support_summaries(request_id);
 CREATE INDEX IF NOT EXISTS idx_gd_safety_reviews_user ON public.gd_safety_reviews(user_id, user_type);
 
--- =====================================================================
--- POSTGREST SCHEMA REFRESH
--- =====================================================================
-
+-- Notify PostgREST to refresh its table/column cache after migration.
 NOTIFY pgrst, 'reload schema';
