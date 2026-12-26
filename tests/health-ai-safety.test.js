@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import handler from '../api/support/tickets.js'
+const clinicalApi = readFileSync(new URL('../api/support/tickets.js', import.meta.url), 'utf8')
+const billingSql = readFileSync(new URL('../server/HEALTH_AI_REGISTERED_TOKENS.sql', import.meta.url), 'utf8')
+
 
 function createResponse() {
   return {
@@ -28,6 +31,18 @@ async function runHealthAssistant(message, method = 'POST', ip = '192.0.2.1') {
     query: { module: 'health-assistant' },
     headers: { 'x-vercel-forwarded-for': ip },
     body: { message, history: [], language: 'English' },
+  }
+  const res = createResponse()
+  await handler(req, res)
+  return res
+}
+
+async function runClinicalAssistant(body, method = 'POST') {
+  const req = {
+    method,
+    query: { module: 'clinical-assistant' },
+    headers: {},
+    body,
   }
   const res = createResponse()
   await handler(req, res)
@@ -125,10 +140,54 @@ test('health assistant accepts POST requests only', async () => {
   })
 })
 
-test('patient UI exposes health chat without a support ticket and keeps platform support separate', () => {
+test('patient UI keeps free health guidance separate from registered paid clinical AI', () => {
   const assistant = readFileSync(new URL('../src/components/ai/HumanoidAssistant.jsx', import.meta.url), 'utf8')
   assert.match(assistant, /const healthChat = portal === 'patient' && assistantMode === 'health'/)
-  assert.match(assistant, /const chatUnlocked = healthChat \|\| Boolean\(supportCase\?\.caseId\)/)
-  assert.match(assistant, /moduleName = healthChat \? 'health-assistant' : 'assistant'/)
+  assert.match(assistant, /const clinicalChat = \['patient', 'doctor'\]\.includes\(portal\) && assistantMode === 'clinical'/)
+  assert.match(assistant, /readClinicalActor\(portal\)/)
+  assert.match(assistant, /'gd_patient_session' : 'gd_doctor_session'/)
+  assert.match(assistant, /moduleName = clinicalChat \? 'clinical-assistant' : healthChat \? 'health-assistant' : 'assistant'/)
+  assert.match(assistant, /0\.10 token per completed query/)
   assert.match(assistant, /SupportIntakeForm onSubmitted=\{handleCaseSubmitted\}/)
+})
+
+test('clinical AI rejects missing or forged patient/doctor session proofs before querying Supabase', async () => {
+  const missing = await runClinicalAssistant({ actorType: 'patient', actorId: 'patient-123', message: 'Assess these symptoms' })
+  assert.equal(missing.statusCode, 401)
+  assert.match(missing.payload.error, /registered patient or doctor account/i)
+
+  const forged = await runClinicalAssistant({
+    actorType: 'doctor',
+    actorId: 'doctor-123',
+    sessionProof: 'forged.payload',
+    message: 'Prepare a prescription draft',
+  })
+  assert.equal(forged.statusCode, 401)
+})
+
+test('clinical AI endpoint is POST-only', async () => {
+  const res = await runClinicalAssistant({}, 'GET')
+  assert.equal(res.statusCode, 405)
+  assert.equal(res.headers.Allow, 'POST')
+})
+
+test('clinical AI bills exactly 0.10 token and requires the server-side atomic billing function', () => {
+  assert.match(clinicalApi, /const CLINICAL_AI_QUERY_COST = 0\.10/)
+  assert.match(clinicalApi, /gd_charge_health_ai_tokens/)
+  assert.match(clinicalApi, /createHmac/)
+  assert.match(clinicalApi, /timingSafeEqual/)
+  assert.match(clinicalApi, /store: false/)
+  assert.match(clinicalApi, /must never prescribe/)
+  assert.match(billingSql, /ALTER COLUMN tokens TYPE NUMERIC\(14,2\)/)
+  assert.match(billingSql, /ALTER COLUMN balance TYPE NUMERIC\(14,2\)/)
+  assert.match(billingSql, /FOR UPDATE/)
+  assert.match(billingSql, /GRANT EXECUTE ON FUNCTION .* TO service_role/)
+  assert.match(billingSql, /ENABLE ROW LEVEL SECURITY/)
+  assert.match(billingSql, /FROM authenticated/)
+})
+
+test('doctor clinical AI only drafts prescription wording for clinician review', () => {
+  assert.match(clinicalApi, /DRAFT FOR DOCTOR REVIEW/)
+  assert.match(clinicalApi, /prescribingEnabled: false/)
+  assert.match(clinicalApi, /the licensed doctor must independently verify/i)
 })
