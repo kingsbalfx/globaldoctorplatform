@@ -218,7 +218,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
           ? (!data.urgent && specialistMentioned ? [{ label: 'Find a specialist', href: '/#search' }] : [])
           : findRoutes(cleanValue + ' ' + data.answer)
         answer = { text: data.answer, routes }
-      } else if (data.error) {
+      } else {
         answer = healthChat
           ? { text: 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
           : { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
@@ -326,8 +326,8 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
           <div className="bg-gradient-to-br from-slate-950 via-brand-800 to-brand-600 p-5 text-white">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
               <div>
-                <p className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-brand-50"><Sparkles className="h-3.5 w-3.5" /> {profile.badge}</p>
-                <h2 className="mt-3 text-xl font-bold">{profile.title}</h2>
+                <p className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-brand-50"><Sparkles className="h-3.5 w-3.5" /> {healthChat ? 'Health guidance' : portal === 'patient' ? 'Platform help' : profile.badge}</p>
+                <h2 className="mt-3 text-xl font-bold">{healthChat ? profile.title : portal === 'patient' ? 'Patient Platform Support' : profile.title}</h2>
                 <p className="mt-2 text-sm leading-6 text-brand-50/90">{healthChat ? 'Ask about symptoms, general health concerns, medicines, and care options.' : chatUnlocked ? 'Chat is active. Your Request ID stays visible below.' : 'Submit a new request, or track an existing request anytime.'}</p>
               </div>
               <div className="flex items-center gap-2">
