@@ -88,6 +88,23 @@ test('historical chest pain is not escalated as a current emergency', async () =
   })
 })
 
+test('expanded negative phrasing is not treated as current chest pain', async () => {
+  await withOpenAIKeyUnset(async () => {
+    const res = await runHealthAssistant('I do not have any chest pain; I only have a mild headache', 'POST', '192.0.2.19')
+    assert.equal(res.statusCode, 503)
+    assert.notEqual(res.payload.urgent, true)
+  })
+})
+
+test('a patient denying self-harm intent is not incorrectly escalated', async () => {
+  await withOpenAIKeyUnset(async () => {
+    const res = await runHealthAssistant("I do not want to hurt myself", 'POST', '192.0.2.20')
+    assert.equal(res.statusCode, 503)
+    assert.notEqual(res.payload.urgent, true)
+  })
+})
+
+
 test('health assistant throttles repeated requests from one observed IP', async () => {
   await withOpenAIKeyUnset(async () => {
     for (let index = 0; index < 12; index += 1) {
