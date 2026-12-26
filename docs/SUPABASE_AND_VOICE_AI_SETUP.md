@@ -83,7 +83,7 @@ Browser speech recognition and speech synthesis are not available in every brows
 
 This release is a patient-facing health-information and care-navigation foundation. It is **not** a clinically validated diagnostic system, prescribing system, emergency service, live drug-interaction checker, or substitute for a licensed clinician or pharmacist. It does not currently retrieve from a verified, continuously updated clinical guideline or drug-monograph database. The AI prompt alone cannot make medical answers complete or clinically authoritative.
 
-The health API sends recent chat turns as conversation context and sets `store: false` in its OpenAI Responses API request. This route does not write the chat transcript to Supabase. This does not replace a full privacy notice, vendor data-processing review, access-control assessment, or retention policy.
+The health API sends recent chat turns as conversation context and sets `store: false` in its OpenAI Responses API request. This route does not write the chat transcript to Supabase. A basic 12-requests-per-minute throttle is applied per observed IP within each warm serverless process. It is best-effort only: serverless instances do not share this in-memory counter, and forwarded IP headers must be verified at the hosting edge. Add a durable distributed rate limiter, abuse monitoring, and an explicit service budget before public production use. This does not replace a full privacy notice, vendor data-processing review, access-control assessment, or retention policy.
 
 Before the Health AI is used for real clinical decision-making, complete all of the following:
 - Have licensed doctors and pharmacists review and approve the scope, symptom escalation rules, medicine content, and patient-facing language.
