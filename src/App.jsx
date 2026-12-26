@@ -10,6 +10,7 @@ const AdminDashboard = lazy(() => import('./pages/AdminDashboard'))
 const PatientDashboard = lazy(() => import('./pages/PatientDashboard'))
 const PlatformAdminDashboard = lazy(() => import('./pages/PlatformAdminDashboard'))
 const SupportDashboard = lazy(() => import('./pages/SupportDashboard'))
+const SupportStaffInbox = lazy(() => import('./pages/SupportStaffInbox'))
 const RequestTracker = lazy(() => import('./pages/RequestTracker'))
 const AdvancedHealthOS = lazy(() => import('./pages/AdvancedHealthOS'))
 const ClinicalSafetyOS = lazy(() => import('./pages/ClinicalSafetyOS'))
@@ -25,6 +26,7 @@ const Contact = lazy(() => import('./pages/Contact'))
 function viewFromPath(pathname) {
   const path = String(pathname || '/')
   if (path === '/' || path === '') return 'landing'
+  if (path.startsWith('/support/staff')) return 'support-staff'
   if (path.startsWith('/request-tracker')) return 'request-tracker'
   if (path.startsWith('/clinical-safety')) return 'clinical-safety'
   if (path.startsWith('/health-os')) return 'health-os'
@@ -52,6 +54,7 @@ function pathFromView(view) {
     case 'platform-admin': return '/platform-admin'
     case 'admin': return '/doctor/dashboard'
     case 'request-tracker': return '/request-tracker'
+    case 'support-staff': return '/support/staff'
     case 'health-os': return '/health-os'
     case 'clinical-safety': return '/clinical-safety'
     case 'auth-callback': return '/auth/callback'
@@ -92,7 +95,7 @@ function isClinicalWorkspace(view) {
 }
 
 function isOpenWorkspace(view) {
-  return view === 'platform-admin' || view === 'platform-admin-support' || isClinicalWorkspace(view)
+  return view === 'platform-admin' || view === 'platform-admin-support' || view === 'support-staff' || isClinicalWorkspace(view)
 }
 
 function App() {
@@ -192,7 +195,7 @@ function App() {
   useEffect(() => {
     if (!authDoctor?.id) return
     if (activePortal !== 'doctor') setPortalSession('doctor')
-    if (!['admin', 'doctor-auth', 'health-os', 'clinical-safety'].includes(currentView)) {
+    if (!['admin', 'doctor-auth', 'health-os', 'clinical-safety', 'support-staff'].includes(currentView)) {
       setCurrentView('admin')
       try { window.history.replaceState({ view: 'admin' }, '', '/doctor/dashboard') } catch { /* ignore */ }
     }
@@ -304,6 +307,7 @@ function App() {
           {currentView === 'admin' && <AdminDashboard doctor={authDoctor} onLogout={handleLogout} />}
           {currentView === 'platform-admin' && <PlatformAdminDashboard adminSession={authAdmin} onLogout={handleLogout} />}
           {currentView === 'platform-admin-support' && <SupportDashboard adminSession={authAdmin} />}
+          {currentView === 'support-staff' && <SupportStaffInbox />}
           {currentView === 'facility' && <FacilityPortal logoutSignal={facilityLogoutSignal} onSessionChange={setPortalSession} />}
           {currentView === 'auth-callback' && <AuthCallback onNavigate={navigate} onDoctorAuth={handleAuth} onPatientNavigate={() => navigate('patient')} />}
           {currentView === 'payment-success' && <PaymentSuccess onNavigate={navigate} />}
