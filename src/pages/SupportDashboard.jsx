@@ -25,7 +25,7 @@ function fileStatusClass(status) {
   return 'text-amber-700 bg-amber-50 ring-amber-100'
 }
 
-function SupportDashboard() {
+function SupportDashboard({ adminSession }) {
   const [tickets, setTickets] = useState([])
   const [selected, setSelected] = useState(null)
   const [status, setStatus] = useState('all')
@@ -36,6 +36,15 @@ function SupportDashboard() {
   const [notice, setNotice] = useState('')
   const [notes, setNotes] = useState('')
   const [assignedTo, setAssignedTo] = useState('')
+  const adminHeaders = useMemo(() => {
+    const credentials = adminSession?.credentials
+    if (!credentials?.email || !credentials?.password) return null
+    return {
+      'Content-Type': 'application/json',
+      'x-admin-email': credentials.email,
+      'x-admin-password': credentials.password,
+    }
+  }, [adminSession?.credentials?.email, adminSession?.credentials?.password])
 
   const selectedFiles = selected?.support_files || []
 
@@ -55,11 +64,15 @@ function SupportDashboard() {
   }, [tickets])
 
   const loadTickets = async (nextStatus = status) => {
+    if (!adminHeaders) {
+      setError('Administrator session is missing. Sign in to Platform Admin again.')
+      return
+    }
     setLoading(true)
     setError('')
     try {
       const suffix = nextStatus && nextStatus !== 'all' ? `?status=${encodeURIComponent(nextStatus)}` : ''
-      const response = await apiFetch(`/api/support/tickets${suffix}`)
+      const response = await apiFetch(`/api/support/tickets${suffix}`, { headers: adminHeaders })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || 'Could not load requests.')
       const nextTickets = payload.tickets || []
@@ -76,8 +89,9 @@ function SupportDashboard() {
   }
 
   useEffect(() => {
-    loadTickets('all')
-  }, [])
+    if (adminHeaders) void loadTickets('all')
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adminHeaders])
 
   useEffect(() => {
     if (selected) {
@@ -94,9 +108,10 @@ function SupportDashboard() {
     setError('')
     setNotice('')
     try {
+      if (!adminHeaders) throw new Error('Administrator session is missing. Sign in again.')
       const response = await apiFetch('/api/support/tickets', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: adminHeaders,
         body: JSON.stringify({ caseId: selected.id, status: nextStatus, notes, assignedTo }),
       })
       const payload = await response.json().catch(() => ({}))
