@@ -207,7 +207,30 @@ async function createOperationRow(supabase, body, res, table, row, responseKey, 
 async function createPhase3Operation(supabase, body, res) {
   const now = new Date().toISOString()
   if (body.module === 'queue') return createOperationRow(supabase, body, res, 'facility_queue_entries', { id: makeId('queue'), facility_id: clean(body.facilityId, 160), patient_id: clean(body.patientId, 160) || null, patient_code: clean(body.patientCode, 160) || null, queue_type: clean(body.queueType, 80) || 'triage', priority: clean(body.priority, 80) || 'normal', reason: clean(body.reason, 2000) || null, vitals: body.vitals || {}, status: 'waiting', checked_in_at: now, metadata: body.metadata || {}, created_at: now, updated_at: now }, 'queueEntry', 'facility_queue', 'Queue entry')
-  if (body.module === 'referral') return createOperationRow(supabase, body, res, 'facility_referrals', { id: makeId('referral'), patient_id: clean(body.patientId, 160) || null, patient_code: clean(body.patientCode, 160) || null, from_facility_id: clean(body.fromFacilityId || body.facilityId, 160) || null, to_facility_id: clean(body.toFacilityId, 160) || null, specialty: clean(body.specialty, 180) || null, reason: clean(body.reason, 4000), urgency: clean(body.urgency, 80) || 'routine', status: 'pending', referred_by_type: 'facility', created_at: now, updated_at: now }, 'referral', 'facility_referral', 'Referral')
+  if (body.module === 'referral') {
+    const fromFacilityId = clean(body.fromFacilityId || body.facilityId, 160)
+    const toFacilityId = clean(body.toFacilityId, 160)
+    const targetFacilityId = toFacilityId || fromFacilityId
+    const reason = clean(body.reason, 4000)
+    if (!targetFacilityId || !reason) return jsonError(res, 400, 'A source/target facility and referral reason are required.')
+    return createOperationRow(supabase, body, res, 'facility_referrals', {
+      id: makeId('referral'),
+      code: makeId('referral-code').toUpperCase(),
+      facility_id: targetFacilityId,
+      facility_type: clean(body.facilityType || body.specialty, 160) || 'referral',
+      patient_id: clean(body.patientId, 160) || null,
+      patient_code: clean(body.patientCode, 160) || null,
+      from_facility_id: fromFacilityId || null,
+      to_facility_id: toFacilityId || null,
+      specialty: clean(body.specialty, 180) || null,
+      reason,
+      urgency: clean(body.urgency, 80) || 'routine',
+      status: 'pending',
+      referred_by_type: 'facility',
+      created_at: now,
+      updated_at: now,
+    }, res, 'referral', 'facility_referral', 'Referral')
+  }
   if (body.module === 'pharmacy') return createOperationRow(supabase, body, res, 'pharmacy_dispense_records', { id: makeId('dispense'), facility_id: clean(body.facilityId, 160) || null, patient_id: clean(body.patientId, 160) || null, patient_code: clean(body.patientCode, 160) || null, medication_order_id: clean(body.medicationOrderId, 160) || null, medicine_name: clean(body.medicineName, 180), quantity: clean(body.quantity, 120) || null, status: 'dispensed', dispensed_at: now, created_at: now, updated_at: now }, 'dispenseRecord', 'pharmacy_dispense', 'Pharmacy dispense')
   if (body.module === 'lab_workflow') return createOperationRow(supabase, body, res, 'lab_workflow_orders', { id: makeId('labflow'), facility_id: clean(body.facilityId, 160) || null, patient_id: clean(body.patientId, 160) || null, patient_code: clean(body.patientCode, 160) || null, doctor_id: clean(body.doctorId, 160) || null, test_name: clean(body.testName, 240), specimen_type: clean(body.specimenType, 160) || null, status: clean(body.status, 80) || 'requested', priority: clean(body.priority, 80) || 'routine', created_at: now, updated_at: now }, 'labWorkflow', 'lab_workflow', 'Lab workflow')
   return jsonError(res, 400, 'Unknown module.')
