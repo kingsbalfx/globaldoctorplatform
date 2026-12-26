@@ -512,6 +512,22 @@ function verifyClinicalActorSessionProof(proof, actorType, actorId) {
 }
 
 async function getClinicalActorAndBalance(supabase, actorType, actorId) {
+  // Do not spend an OpenAI request when the database billing migration is absent or incomplete.
+  const billingPreflight = await supabase.rpc('gd_charge_health_ai_tokens', {
+    p_actor_type: '',
+    p_actor_id: '',
+    p_amount: 0,
+    p_request_id: '',
+    p_description: 'Clinical AI billing readiness check',
+    p_model: HEALTH_AI_MODEL,
+  })
+  if (billingPreflight.error) throw billingPreflight.error
+
+  const ledgerPreflight = await supabase.from('health_ai_token_transactions')
+    .select('id', { head: true, count: 'exact' })
+    .limit(1)
+  if (ledgerPreflight.error) throw ledgerPreflight.error
+
   if (actorType === 'patient') {
     const [patientResult, walletResult, ledgerResult] = await Promise.all([
       supabase.from('patients').select('id,tokens').eq('id', actorId).maybeSingle(),
