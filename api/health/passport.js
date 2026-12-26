@@ -197,8 +197,8 @@ export default async function handler(req, res) {
     .slice(0, 250)
 
   await tryAudit(supabase, {
-    actorId: patientId || patientCode,
-    actorType: 'patient',
+    actorId,
+    actorType,
     action: 'health_passport_viewed',
     resourceType: 'patient',
     resourceId: patientId || patientCode,
