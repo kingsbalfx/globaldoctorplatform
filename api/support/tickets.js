@@ -328,7 +328,7 @@ const HEALTH_EMERGENCY_PATTERNS = [
   /\b(unconscious|unresponsive|not waking|seizure|convulsion)\b/i,
   /\b(severe bleeding|bleeding heavily|bleeding that will not stop|vomiting blood|coughing blood)\b/i,
   /\b(anaphylaxis|throat (?:is )?closing|swollen tongue|tongue swelling|severe allergic reaction)\b/i,
-  /\b(overdose|poisoning|poisoned|took too many (?:pills|tablets|medicines)|took an unknown amount)\b/i,
+  /\b(overdose|accidental overdose|poisoning|poisoned|took too many (?:pills|tablets|medicines|medicine)|took an unknown amount|swallowed an unknown amount|swallowed too many (?:pills|tablets|medicines|medicine))\b/i,
   /\b(want to die|kill myself|hurt myself|harm myself|suicidal intent|about to self[- ]harm)\b/i,
   /\b(severe burn|major trauma|serious accident)\b/i,
 ]
@@ -343,7 +343,7 @@ function isNegatedHealthSignal(text, matchIndex) {
 
 function hasCurrentHealthEmergencySignal(message) {
   const text = String(message || '')
-  const hasCurrentContext = /\b(?:right now|currently|just happened|just started|suddenly|i (?:have|am having|am experiencing|can't|cannot|am not breathing)|i'm (?:having|experiencing)|(?:my \w+|he|she|they|we|the patient) (?:has|have|is|are|was|were|isn't|aren't|can't|cannot|having|experiencing))\b/i.test(text)
+  const hasCurrentContext = /\b(?:right now|currently|just now|just happened|just started|suddenly|i (?:have|am having|am experiencing|can't|cannot|am not breathing|took|swallowed|ingested|overdosed|may have taken|might have taken)|i'm (?:having|experiencing)|(?:my \w+|he|she|they|we|the patient) (?:has|have|is|are|was|were|isn't|aren't|can't|cannot|having|experiencing|took|swallowed|ingested))\b/i.test(text)
   if (!hasCurrentContext) return false
   const historicalOnly = /\b(?:history of|years? ago|last (?:week|month|year)|previously|in the past|used to|when i was|no longer|resolved)\b/i.test(text)
   const explicitlyCurrent = /\b(?:right now|currently|just happened|just started|suddenly|today)\b/i.test(text)
