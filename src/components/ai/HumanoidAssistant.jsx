@@ -167,7 +167,8 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
   const clinicalChat = ['patient', 'doctor'].includes(portal) && assistantMode === 'clinical'
   const clinicalCost = 0.10
   const clinicalCanSubmit = clinicalAccess.eligible && clinicalAccess.balance >= clinicalCost
-  const chatUnlocked = healthChat || (clinicalChat && clinicalCanSubmit) || Boolean(supportCase?.caseId) || portal === 'platform-admin'
+  const chatUnlocked = healthChat || (clinicalChat && clinicalAccess.eligible) || Boolean(supportCase?.caseId) || portal === 'platform-admin'
+  const canSend = healthChat || (clinicalChat && clinicalCanSubmit) || Boolean(supportCase?.caseId) || portal === 'platform-admin'
 
   useEffect(() => {
     if (!clinicalChat) return undefined
@@ -253,7 +254,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
   const sendMessage = async (value = input) => {
     const cleanValue = String(value || '').trim()
     if (!cleanValue || mode === 'thinking') return
-    if (!chatUnlocked) {
+    if (!canSend) {
       const lockMessage = clinicalChat
         ? clinicalAccess.error || (clinicalAccess.eligible
           ? 'Your balance is below 0.10 token. Add tokens before submitting another clinical AI query.'
@@ -318,7 +319,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
   }
 
   const startVoiceInput = () => {
-    if (!chatUnlocked) {
+    if (!canSend) {
       const lockMessage = clinicalChat
         ? clinicalAccess.error || (clinicalAccess.eligible ? 'Your balance is below 0.10 token. Add tokens before using voice queries.' : 'Sign in to your registered account to unlock Advanced Clinical AI.')
         : 'Submit the request form first, then voice chat will be available.'
@@ -536,10 +537,10 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
                   {Object.entries(languageLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                 </select>
               </div>
-              <button type="button" onClick={() => setVoiceEnabled((value) => !value)} disabled={!chatUnlocked} className={`rounded-full px-3 py-2 text-xs font-bold ${voiceEnabled ? 'bg-brand-700 text-white' : 'bg-white text-slate-600'} shadow-sm disabled:opacity-40`} title="Toggle spoken replies">{voiceEnabled ? 'Voice on' : 'Voice off'}</button>
-              <button type="button" onClick={mode === 'listening' ? () => recognitionRef.current?.stop?.() : startVoiceInput} disabled={!chatUnlocked} className={`rounded-full p-3 ${mode === 'listening' ? 'bg-red-600 text-white' : 'bg-white text-slate-600'} shadow-sm disabled:opacity-40`} title="Voice input">{mode === 'listening' ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}</button>
-              <div className="flex min-w-0 flex-1 items-start gap-2 rounded-2xl bg-white px-4 py-2 shadow-sm"><MessageCircle className="mt-1 h-4 w-4 shrink-0 text-slate-400" /><textarea rows={2} disabled={!chatUnlocked} value={input} onChange={(event) => setInput(event.target.value)} placeholder={chatUnlocked ? (clinicalChat ? (portal === 'doctor' ? 'Enter clinical case, history, findings, tests, and medicines...' : 'Describe your health concern or test result...') : healthChat ? 'Describe your symptom or ask about a medicine...' : 'Ask about bookings, account, files, or support...') : clinicalChat ? 'Sign in and hold at least 0.10 token to continue' : 'Submit a support request to unlock chat'} aria-label={clinicalChat ? 'Describe your clinical case' : healthChat ? 'Describe your health question' : 'Describe your support question'} className="max-h-32 min-h-10 min-w-0 flex-1 resize-y bg-transparent text-sm leading-6 outline-none disabled:cursor-not-allowed" /></div>
-              <button type="submit" disabled={!chatUnlocked} className="rounded-full bg-brand-700 p-3 text-white shadow-lg shadow-brand-700/20 hover:bg-brand-600 disabled:bg-slate-300"><Send className="h-4 w-4" /></button>
+              <button type="button" onClick={() => setVoiceEnabled((value) => !value)} disabled={!canSend} className={`rounded-full px-3 py-2 text-xs font-bold ${voiceEnabled ? 'bg-brand-700 text-white' : 'bg-white text-slate-600'} shadow-sm disabled:opacity-40`} title="Toggle spoken replies">{voiceEnabled ? 'Voice on' : 'Voice off'}</button>
+              <button type="button" onClick={mode === 'listening' ? () => recognitionRef.current?.stop?.() : startVoiceInput} disabled={!canSend} className={`rounded-full p-3 ${mode === 'listening' ? 'bg-red-600 text-white' : 'bg-white text-slate-600'} shadow-sm disabled:opacity-40`} title="Voice input">{mode === 'listening' ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}</button>
+              <div className="flex min-w-0 flex-1 items-start gap-2 rounded-2xl bg-white px-4 py-2 shadow-sm"><MessageCircle className="mt-1 h-4 w-4 shrink-0 text-slate-400" /><textarea rows={2} disabled={!canSend} value={input} onChange={(event) => setInput(event.target.value)} placeholder={canSend ? (clinicalChat ? (portal === 'doctor' ? 'Enter clinical case, history, findings, tests, and medicines...' : 'Describe your health concern or test result...') : healthChat ? 'Describe your symptom or ask about a medicine...' : 'Ask about bookings, account, files, or support...') : clinicalChat ? 'Sign in and hold at least 0.10 token to continue' : 'Submit a support request to unlock chat'} aria-label={clinicalChat ? 'Describe your clinical case' : healthChat ? 'Describe your health question' : 'Describe your support question'} className="max-h-32 min-h-10 min-w-0 flex-1 resize-y bg-transparent text-sm leading-6 outline-none disabled:cursor-not-allowed" /></div>
+              <button type="submit" disabled={!canSend} className="rounded-full bg-brand-700 p-3 text-white shadow-lg shadow-brand-700/20 hover:bg-brand-600 disabled:bg-slate-300"><Send className="h-4 w-4" /></button>
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
               <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><FileText className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {clinicalChat ? `0.10 token/query · Balance: ${clinicalAccess.balance.toFixed(2)} · ${portal === 'doctor' ? 'Unsigned drafts only' : 'No prescriptions'}` : healthChat ? 'General health guidance only — not a diagnosis or prescription.' : supportCase?.caseId ? `Active Request ID: ${supportCase.caseId}` : 'Support request is required before chat.'}</p>
