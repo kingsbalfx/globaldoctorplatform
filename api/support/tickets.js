@@ -333,6 +333,14 @@ const HEALTH_EMERGENCY_PATTERNS = [
   /\b(severe burn|major trauma|serious accident)\b/i,
 ]
 
+const HEALTH_SELF_HARM_PATTERN = /\b(want(?:s)? to die|kill (?:myself|himself|herself|themself|themselves)|hurt (?:myself|himself|herself|themself|themselves)|harm (?:myself|himself|herself|themself|themselves)|suicidal(?: intent)?|about to self[- ]harm)\b/i
+
+function isNegatedHealthSignal(text, matchIndex) {
+  const prefix = String(text || '').slice(Math.max(0, matchIndex - 48), matchIndex)
+  return /\b(?:no|not|never|denies|denied|without)\s+(?:(?:any|currently|having|experiencing|feeling|a|the)\s+){0,2}$/i.test(prefix)
+    || /\b(?:don't|do not|doesn't|does not|isn't|is not|aren't|are not|wasn't|was not|weren't|were not)\s+(?:(?:currently|have|having|experience|experiencing|feel|feeling|want to|plan to|intend to)\s+){0,2}$/i.test(prefix)
+}
+
 function hasCurrentHealthEmergencySignal(message) {
   const text = String(message || '')
   const hasCurrentContext = /\b(i|i'm|my|we|he|she|they|my child|my baby|my father|my mother|my friend|the patient|currently|right now|just happened)\b/i.test(text)
@@ -341,9 +349,7 @@ function hasCurrentHealthEmergencySignal(message) {
   return HEALTH_EMERGENCY_PATTERNS.some((pattern) => {
     const match = pattern.exec(text)
     if (!match) return false
-    const prefix = text.slice(Math.max(0, match.index - 36), match.index)
-    const isNegated = /\b(?:no|not|never|denies|denied|without|don't have|do not have|doesn't have|does not have|isn't experiencing|is not experiencing)\s+(?:any\s+)?$/i.test(prefix)
-    return !isNegated
+    return !isNegatedHealthSignal(text, match.index)
   })
 }
 
@@ -357,7 +363,9 @@ async function handleHealthAssistant(req, res) {
   const message = supportAiText(body.message, 4000)
   if (!message) return res.status(400).json({ error: 'A health question is required.' })
 
-  if (/\b(want to die|kill myself|hurt myself|harm myself|suicidal intent|about to self[- ]harm)\b/i.test(message)) {
+  const selfHarmMatch = HEALTH_SELF_HARM_PATTERN.exec(message)
+  const hasPersonalSelfHarmContext = /\b(i|i'm|my|we|he|she|they|my friend|my child|the patient|right now|currently)\b/i.test(message)
+  if (selfHarmMatch && hasPersonalSelfHarmContext && !isNegatedHealthSignal(message, selfHarmMatch.index)) {
     return res.json({
       configured: true,
       urgent: true,
