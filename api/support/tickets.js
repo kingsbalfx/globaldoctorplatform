@@ -34,6 +34,16 @@ function hashToken(value) {
   return createHash('sha256').update(String(value || '')).digest('hex')
 }
 
+async function isPlatformAdminRequest(supabase, req) {
+  const email = String(req.headers['x-admin-email'] || '').trim().toLowerCase()
+  const password = String(req.headers['x-admin-password'] || '').trim()
+  if (!email || !password) return false
+  const { data: admin, error: adminError } = await supabase.from('admins').select('email,password').eq('email', email).maybeSingle()
+  if (adminError || !admin?.password) return false
+  const { data: valid, error } = await supabase.rpc('check_password', { pass: password, hashed: admin.password })
+  return !error && valid === true
+}
+
 async function attachFiles(supabase, tickets, signedUrlSeconds = 60 * 15) {
   const rows = Array.isArray(tickets) ? tickets : []
   if (rows.length === 0) return rows
@@ -138,32 +148,51 @@ export default async function handler(req, res) {
 
   if (req.method === 'GET') {
     const { caseId, email, status, assignedTo, mine } = req.query || {}
-    let query = supabase.from('support_tickets').select('*').order('created_at', { ascending: false })
+    const staffMode = mine === '1'
+    const adminMode = staffMode ? false : await isPlatformAdminRequest(supabase, req)
 
+    if (staffMode) {
+      const staffSession = await getStaffSession(supabase, req)
+      if (!staffSession) return res.status(401).json({ error: 'A valid support staff session is required.' })
+      let query = supabase.from('support_tickets').select('*').eq('assigned_to', staffSession.staff_email).order('created_at', { ascending: false })
+      if (status && status !== 'all') query = query.eq('status', String(status).trim())
+      const { data, error } = await query.limit(100)
+      if (error) return res.status(500).json({ error: error.message })
+      return res.json({ tickets: await attachFiles(supabase, data || [], 15 * 60), staffEmail: staffSession.staff_email })
+    }
+
+    if (!adminMode) {
+      const normalizedEmail = String(email || '').trim().toLowerCase()
+      const normalizedCaseId = String(caseId || '').trim()
+      if (!normalizedCaseId || !isValidEmail(normalizedEmail)) {
+        return res.status(400).json({ error: 'For privacy, public tracking requires both your Request ID and the email address used when submitting it.' })
+      }
+      const { data, error } = await supabase.from('support_tickets').select('*')
+        .eq('id', normalizedCaseId).eq('email', normalizedEmail).limit(1)
+      if (error) return res.status(500).json({ error: error.message })
+      const tickets = await attachFiles(supabase, data || [], 15 * 60)
+      const publicTickets = tickets.map(({ notes: _notes, assigned_to: _assignedTo, agent_email: _agentEmail, ...ticket }) => ticket)
+      return res.json({ tickets: publicTickets })
+    }
+
+    let query = supabase.from('support_tickets').select('*').order('created_at', { ascending: false })
     if (caseId) query = query.eq('id', String(caseId).trim())
     if (email) {
       if (!isValidEmail(email)) return res.status(400).json({ error: 'Valid email required.' })
       query = query.eq('email', String(email).trim().toLowerCase())
     }
     if (status && status !== 'all') query = query.eq('status', String(status).trim())
-
-    if (mine === '1') {
-      const staffSession = await getStaffSession(supabase, req)
-      if (!staffSession) return res.status(401).json({ error: 'A valid support staff session is required.' })
-      query = query.eq('assigned_to', staffSession.staff_email)
-    } else if (assignedTo) {
+    if (assignedTo) {
       if (!isValidEmail(assignedTo)) return res.status(400).json({ error: 'assignedTo must be a staff email.' })
       query = query.eq('assigned_to', String(assignedTo).trim().toLowerCase())
     }
-
     const { data, error } = await query.limit(100)
     if (error) return res.status(500).json({ error: error.message })
-
-    const tickets = await attachFiles(supabase, data || [], mine === '1' ? 15 * 60 : 60 * 60)
-    return res.json({ tickets })
+    return res.json({ tickets: await attachFiles(supabase, data || [], 60 * 60) })
   }
 
   if (req.method === 'PATCH') {
+    if (!(await isPlatformAdminRequest(supabase, req))) return res.status(401).json({ error: 'Platform administrator authentication is required.' })
     const { caseId, status, notes, assignedTo } = req.body || {}
     if (!caseId) return res.status(400).json({ error: 'caseId is required.' })
     const { data: existing, error: existingError } = await supabase.from('support_tickets').select('*').eq('id', String(caseId).trim()).maybeSingle()
