@@ -320,6 +320,31 @@ async function handleSupportAssistant(req, res) {
 
 
 const HEALTH_AI_MODEL = process.env.OPENAI_HEALTH_MODEL || process.env.OPENAI_SUPPORT_MODEL || 'gpt-6.3-astra'
+const HEALTH_AI_RATE_LIMIT = 12
+const HEALTH_AI_RATE_WINDOW_MS = 60 * 1000
+const healthAiRequestWindows = new Map()
+
+function isWithinHealthAiRateLimit(req) {
+  const forwardedFor = req.headers?.['x-vercel-forwarded-for'] || req.headers?.['x-forwarded-for'] || ''
+  const ip = String(forwardedFor).split(',')[0].trim() || req.socket?.remoteAddress || 'unknown'
+  const now = Date.now()
+  const current = healthAiRequestWindows.get(ip)
+
+  if (!current || now - current.startedAt >= HEALTH_AI_RATE_WINDOW_MS) {
+    healthAiRequestWindows.set(ip, { startedAt: now, count: 1 })
+    return true
+  }
+
+  if (current.count >= HEALTH_AI_RATE_LIMIT) return false
+  current.count += 1
+
+  if (healthAiRequestWindows.size > 2000) {
+    for (const [key, window] of healthAiRequestWindows.entries()) {
+      if (now - window.startedAt >= HEALTH_AI_RATE_WINDOW_MS) healthAiRequestWindows.delete(key)
+    }
+  }
+  return true
+}
 
 const HEALTH_EMERGENCY_PATTERNS = [
   /\b(chest pain|crushing chest pain|chest pressure|pain spreading to (?:the )?(?:arm|jaw|back))\b/i,
@@ -382,6 +407,11 @@ async function handleHealthAssistant(req, res) {
       urgent: true,
       answer: 'This may be an emergency. If this is happening now, contact local emergency services or go to the nearest emergency department immediately. Do not wait for this chat or a routine appointment. Do not drive yourself if you feel faint, breathless, or severely unwell; ask someone nearby to help. I cannot assess this safely online. If you mentioned the symptom only as a general question or it is not happening now, tell me that so I can respond appropriately.',
     })
+  }
+
+  if (!isWithinHealthAiRateLimit(req)) {
+    res.setHeader('Retry-After', '60')
+    return res.status(429).json({ error: 'Too many health assistant requests from this connection. Please wait one minute and try again.' })
   }
 
   const apiKey = String(process.env.OPENAI_API_KEY || '').trim()
