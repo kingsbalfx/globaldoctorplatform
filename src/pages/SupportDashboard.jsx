@@ -26,6 +26,14 @@ function fileStatusClass(status) {
 }
 
 function SupportDashboard({ adminSession }) {
+  const [storedAdminSession] = useState(() => {
+    try {
+      return JSON.parse(window.localStorage.getItem('gd_platform_admin_session') || 'null')
+    } catch {
+      return null
+    }
+  })
+  const effectiveAdminSession = adminSession || storedAdminSession
   const [tickets, setTickets] = useState([])
   const [selected, setSelected] = useState(null)
   const [status, setStatus] = useState('all')
@@ -37,14 +45,14 @@ function SupportDashboard({ adminSession }) {
   const [notes, setNotes] = useState('')
   const [assignedTo, setAssignedTo] = useState('')
   const adminHeaders = useMemo(() => {
-    const credentials = adminSession?.credentials
+    const credentials = effectiveAdminSession?.credentials
     if (!credentials?.email || !credentials?.password) return null
     return {
       'Content-Type': 'application/json',
       'x-admin-email': credentials.email,
       'x-admin-password': credentials.password,
     }
-  }, [adminSession?.credentials?.email, adminSession?.credentials?.password])
+  }, [effectiveAdminSession?.credentials?.email, effectiveAdminSession?.credentials?.password])
 
   const selectedFiles = selected?.support_files || []
 
