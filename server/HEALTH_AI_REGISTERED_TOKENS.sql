@@ -58,7 +58,7 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
   v_balance NUMERIC(14,2) := 0;
@@ -71,7 +71,7 @@ DECLARE
   v_doctor RECORD;
   v_existing RECORD;
 BEGIN
-  IF p_actor_type NOT IN ('patient', 'doctor')
+  IF COALESCE(p_actor_type, '') NOT IN ('patient', 'doctor')
     OR COALESCE(BTRIM(p_actor_id), '') = ''
     OR COALESCE(BTRIM(p_request_id), '') = ''
     OR ROUND(COALESCE(p_amount, 0), 2) <> 0.10 THEN
@@ -230,6 +230,13 @@ BEGIN
   RETURN QUERY SELECT TRUE, v_new_balance, 'charged'::TEXT, v_transaction_id;
 END;
 $$;
+
+-- The usage ledger is private: only the server service role may read or write it.
+ALTER TABLE public.health_ai_token_transactions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.health_ai_token_transactions FROM PUBLIC;
+REVOKE ALL ON TABLE public.health_ai_token_transactions FROM anon;
+REVOKE ALL ON TABLE public.health_ai_token_transactions FROM authenticated;
+GRANT ALL ON TABLE public.health_ai_token_transactions TO service_role;
 
 REVOKE ALL ON FUNCTION public.gd_charge_health_ai_tokens(TEXT, TEXT, NUMERIC, TEXT, TEXT, TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.gd_charge_health_ai_tokens(TEXT, TEXT, NUMERIC, TEXT, TEXT, TEXT) FROM anon;
