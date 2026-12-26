@@ -225,7 +225,7 @@ async function handleStaffTickets(supabase, req, res) {
 }
 
 const SUPPORT_AI_MODEL = process.env.OPENAI_SUPPORT_MODEL || 'gpt-6.3-astra'
-const SUPPORT_CLINICAL_SIGNAL = /\\b(symptom|pain|bleeding|pregnan|medicine|medication|prescription|diagnos|treatment|dose|dosage|lab result|test result|chest|breath|fever|vomit|suicid|overdose|emergency|sick|illness|disease|doctor advice)\\b/i
+const SUPPORT_CLINICAL_SIGNAL = /\b(symptom|pain|bleeding|pregnan|medicine|medication|prescription|diagnos|treatment|dose|dosage|lab result|test result|chest|breath|fever|vomit|suicid|overdose|emergency|sick|illness|disease|doctor advice)\b/i
 
 function supportAiText(value, max = 2000) {
   return String(value || '').replace(/[<>]/g, '').trim().slice(0, max)
@@ -247,7 +247,7 @@ function supportAiOutputText(payload) {
       if (content?.type === 'output_text' && content.text) parts.push(content.text)
     }
   }
-  return parts.join('\\n').trim()
+  return parts.join('\n').trim()
 }
 
 async function handleSupportAssistant(req, res) {
@@ -280,7 +280,7 @@ async function handleSupportAssistant(req, res) {
         `Preferred language: ${language}`,
         caseId ? `Support case reference: ${caseId}` : '',
         `Current support question: ${message}`,
-      ].filter(Boolean).join('\\n'),
+      ].filter(Boolean).join('\n'),
     },
   ]
   const instructions = [
