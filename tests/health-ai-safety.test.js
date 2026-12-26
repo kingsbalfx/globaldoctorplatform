@@ -146,6 +146,8 @@ test('patient UI keeps free health guidance separate from registered paid clinic
   assert.match(assistant, /const clinicalChat = \['patient', 'doctor'\]\.includes\(portal\) && assistantMode === 'clinical'/)
   assert.match(assistant, /readClinicalActor\(portal\)/)
   assert.match(assistant, /'gd_patient_session' : 'gd_doctor_session'/)
+  assert.match(assistant, /assistantIdentityReady \\? messages\\.slice/)
+  assert.match(assistant, /history: \\(assistantIdentityReady \\? messages : \\[\\]\\)/)
   assert.match(assistant, /moduleName = clinicalChat \? 'clinical-assistant' : healthChat \? 'health-assistant' : 'assistant'/)
   assert.match(assistant, /0\.10 token per completed query/)
   assert.match(assistant, /SupportIntakeForm onSubmitted=\{handleCaseSubmitted\}/)
