@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS facility_queue_entries (
 
 CREATE TABLE IF NOT EXISTS facility_referrals (
   id TEXT PRIMARY KEY,
+  code TEXT UNIQUE,
+  facility_id TEXT,
+  facility_type TEXT,
   patient_id TEXT,
   patient_code TEXT,
   from_facility_id TEXT,
@@ -61,6 +64,10 @@ CREATE TABLE IF NOT EXISTS facility_referrals (
 );
 
 -- Add missing Phase 3 columns when an older core-schema referral table already exists.
+-- Add fields required by both the old core referral workflow and this PHC referral workflow.
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS code TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS facility_id TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS facility_type TEXT;
 ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS patient_code TEXT;
 ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS from_facility_id TEXT;
 ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS to_facility_id TEXT;
@@ -112,6 +119,7 @@ CREATE INDEX IF NOT EXISTS idx_phc_patients_facility ON phc_patients(facility_id
 CREATE INDEX IF NOT EXISTS idx_facility_queue_facility ON facility_queue_entries(facility_id, status);
 CREATE INDEX IF NOT EXISTS idx_facility_queue_patient ON facility_queue_entries(patient_id, patient_code);
 CREATE INDEX IF NOT EXISTS idx_facility_referrals_patient ON facility_referrals(patient_id, patient_code);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_facility_referrals_code ON facility_referrals(code);
 CREATE INDEX IF NOT EXISTS idx_facility_referrals_from ON facility_referrals(from_facility_id, status);
 CREATE INDEX IF NOT EXISTS idx_pharmacy_dispense_patient ON pharmacy_dispense_records(patient_id, patient_code);
 CREATE INDEX IF NOT EXISTS idx_lab_workflow_patient ON lab_workflow_orders(patient_id, patient_code);
