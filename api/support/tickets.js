@@ -361,9 +361,9 @@ const HEALTH_EMERGENCY_PATTERNS = [
 const HEALTH_SELF_HARM_PATTERN = /\b(want(?:s)? to die|kill (?:myself|himself|herself|themself|themselves)|hurt (?:myself|himself|herself|themself|themselves)|harm (?:myself|himself|herself|themself|themselves)|suicidal(?: intent)?|about to self[- ]harm)\b/i
 
 function isNegatedHealthSignal(text, matchIndex) {
-  const prefix = String(text || '').slice(Math.max(0, matchIndex - 48), matchIndex)
-  return /\b(?:no|not|never|denies|denied|without)\s+(?:(?:any|currently|having|experiencing|feeling|a|the)\s+){0,2}$/i.test(prefix)
-    || /\b(?:don't|do not|doesn't|does not|isn't|is not|aren't|are not|wasn't|was not|weren't|were not)\s+(?:(?:currently|have|having|experience|experiencing|feel|feeling|want to|plan to|intend to)\s+){0,2}$/i.test(prefix)
+  const prefix = String(text || '').slice(Math.max(0, matchIndex - 64), matchIndex)
+  return /\b(?:no|not|never|denies|denied|without)\s+(?:(?:any|currently|having|experiencing|feeling|a|the|have|has|of|intention to|desire to)\s+){0,3}$/i.test(prefix)
+    || /\b(?:don't|do not|doesn't|does not|isn't|is not|aren't|are not|wasn't|was not|weren't|were not)\s+(?:(?:currently|have|has|any|having|experience|experiencing|feel|feeling|want to|plan to|intend to|going to)\s+){0,3}$/i.test(prefix)
 }
 
 function hasCurrentHealthEmergencySignal(message) {
