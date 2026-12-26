@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../lib/apiFetch'
 
 function loadSession() {
@@ -6,15 +6,11 @@ function loadSession() {
   try {
     const doctor = JSON.parse(window.localStorage.getItem('gd_doctor_session') || 'null')
     if (doctor?.id) return { role: 'doctor', user: doctor }
-  } catch {
-    // ignore
-  }
+  } catch { /* ignore */ }
   try {
     const patient = JSON.parse(window.localStorage.getItem('gd_patient_session') || 'null')
     if (patient?.id) return { role: 'patient', user: patient }
-  } catch {
-    // ignore
-  }
+  } catch { /* ignore */ }
   return { role: '', user: null }
 }
 
@@ -22,20 +18,65 @@ function splitLines(value) {
   return String(value || '').split('\n').map((item) => item.trim()).filter(Boolean)
 }
 
+function shortDate(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString()
+}
+
+const fieldClass = 'mt-3 w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm leading-6 outline-none focus:border-brand-400'
+const areaClass = `${fieldClass} min-h-[104px] resize-y`
+
 function ClinicalSafetyOS() {
   const session = useMemo(loadSession, [])
   const [patientId, setPatientId] = useState(session.role === 'patient' ? session.user.id : '')
   const [doctorId, setDoctorId] = useState(session.role === 'doctor' ? session.user.id : '')
   const [loading, setLoading] = useState(false)
+  const [recordsLoading, setRecordsLoading] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [output, setOutput] = useState(null)
-  const [medicine, setMedicine] = useState({ name: '', dose: '', frequency: '', allergies: '', current: '', diagnosis: '', status: 'draft' })
-  const [lab, setLab] = useState({ testName: '', resultText: '', abnormalFlag: false, criticalFlag: false })
-  const [summary, setSummary] = useState({ diagnosis: '', treatmentGiven: '', medicationSummary: '', labSummary: '', followUpPlan: '', redFlags: '', status: 'draft' })
+  const [records, setRecords] = useState({ medicationOrders: [], labResults: [], summaries: [] })
+  const [medicine, setMedicine] = useState({ name: '', dose: '', frequency: '', route: '', duration: '', quantity: '', instructions: '', allergies: '', current: '', diagnosis: '', status: 'draft' })
+  const [lab, setLab] = useState({ testName: '', resultText: '', resultValue: '', unit: '', referenceRange: '', abnormalFlag: false, criticalFlag: false })
+  const [summary, setSummary] = useState({ diagnosis: '', reasonForVisit: '', clinicalFindings: '', treatmentGiven: '', medicationSummary: '', labSummary: '', followUpPlan: '', redFlags: '', status: 'draft' })
 
   const activePatientId = patientId.trim()
   const activeDoctorId = doctorId.trim()
+
+  async function refreshRecords() {
+    if (!activePatientId) {
+      setRecords({ medicationOrders: [], labResults: [], summaries: [] })
+      return
+    }
+    setRecordsLoading(true)
+    try {
+      const query = `patientId=${encodeURIComponent(activePatientId)}`
+      const results = await Promise.all([
+        apiFetch(`/api/clinical/medication-orders?${query}`),
+        apiFetch(`/api/clinical/medication-orders?module=lab_results&${query}`),
+        apiFetch(`/api/clinical/medication-orders?module=summaries&${query}`),
+      ])
+      const payloads = await Promise.all(results.map((response) => response.json().catch(() => ({}))))
+      const failed = results.findIndex((response) => !response.ok)
+      if (failed >= 0) throw new Error(payloads[failed].error || 'Clinical records could not be loaded. Run the Phase 2 SQL migration.')
+      setRecords({
+        medicationOrders: payloads[0].medicationOrders || [],
+        labResults: payloads[1].labResults || [],
+        summaries: payloads[2].summaries || [],
+      })
+    } catch (err) {
+      setError(err.message || 'Clinical records could not be loaded.')
+    } finally {
+      setRecordsLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void refreshRecords()
+    // Refresh when the patient identifier changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePatientId])
 
   async function runAction(label, body) {
     setLoading(true)
@@ -49,9 +90,13 @@ function ClinicalSafetyOS() {
         body: JSON.stringify(body),
       })
       const data = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(data.error || `${label} could not be saved.`)
+      if (!response.ok) {
+        const migration = data.migrationRequired ? ` ${data.migrationRequired}` : ''
+        throw new Error((data.error || `${label} could not be saved.`) + migration)
+      }
       setMessage(`${label} saved successfully.`)
       setOutput(data)
+      await refreshRecords()
     } catch (err) {
       setError(err.message || `${label} could not be saved.`)
     } finally {
@@ -68,7 +113,15 @@ function ClinicalSafetyOS() {
       diagnosis: medicine.diagnosis,
       allergies: splitLines(medicine.allergies),
       currentMedications: splitLines(medicine.current),
-      items: [{ medicineName: medicine.name, dose: medicine.dose, frequency: medicine.frequency }],
+      items: [{
+        medicineName: medicine.name,
+        dose: medicine.dose,
+        frequency: medicine.frequency,
+        route: medicine.route,
+        duration: medicine.duration,
+        quantity: medicine.quantity,
+        instructions: medicine.instructions,
+      }],
       status: medicine.status,
     })
   }
@@ -82,6 +135,9 @@ function ClinicalSafetyOS() {
       doctorId: activeDoctorId || undefined,
       testName: lab.testName,
       resultText: lab.resultText,
+      resultValue: lab.resultValue,
+      unit: lab.unit,
+      referenceRange: lab.referenceRange,
       abnormalFlag: lab.abnormalFlag,
       criticalFlag: lab.criticalFlag,
       uploadedByType: session.role || 'facility',
@@ -97,6 +153,8 @@ function ClinicalSafetyOS() {
       patientId: activePatientId,
       doctorId: activeDoctorId,
       diagnosis: summary.diagnosis,
+      reasonForVisit: summary.reasonForVisit,
+      clinicalFindings: summary.clinicalFindings,
       treatmentGiven: summary.treatmentGiven,
       medicationSummary: summary.medicationSummary,
       labSummary: summary.labSummary,
@@ -107,62 +165,129 @@ function ClinicalSafetyOS() {
   }
 
   return (
-    <main className="mx-auto max-w-7xl px-6 py-10 sm:px-8">
+    <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8">
       <section className="rounded-[2rem] bg-slate-950 p-8 text-white shadow-2xl shadow-slate-900/20">
-        <p className="inline-flex rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-brand-50">Phase 2</p>
+        <p className="inline-flex rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-brand-50">Phase 2 · Clinical records</p>
         <h1 className="mt-4 text-4xl font-black">Clinical Safety OS</h1>
-        <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">Structured medication checks, lab result workflow, and final visit summaries are active. These tools support clinicians and do not replace licensed medical judgment.</p>
+        <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">Structured medication orders, safety checks, lab results, and signed visit summaries. Every section below is connected to the stored records for the selected patient.</p>
       </section>
 
-      {error && <p className="mt-6 rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</p>}
+      {error && <p className="mt-6 whitespace-pre-wrap rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</p>}
       {message && <p className="mt-6 rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{message}</p>}
 
       <section className="mt-8 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
-        <div className="grid gap-3 md:grid-cols-2">
-          <label className="text-sm font-bold text-slate-700">Patient ID<input value={patientId} onChange={(event) => setPatientId(event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 outline-none focus:border-brand-400" /></label>
-          <label className="text-sm font-bold text-slate-700">Doctor ID<input value={doctorId} onChange={(event) => setDoctorId(event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 outline-none focus:border-brand-400" /></label>
+        <div className="grid gap-4 md:grid-cols-[1fr_1fr_auto] md:items-end">
+          <label className="text-sm font-bold text-slate-700">Patient ID
+            <input value={patientId} onChange={(event) => setPatientId(event.target.value)} className={fieldClass} placeholder="Select or enter patient ID" />
+          </label>
+          <label className="text-sm font-bold text-slate-700">Doctor ID
+            <input value={doctorId} onChange={(event) => setDoctorId(event.target.value)} className={fieldClass} placeholder="Doctor account ID" />
+          </label>
+          <button type="button" onClick={refreshRecords} disabled={!activePatientId || recordsLoading} className="rounded-2xl bg-slate-900 px-5 py-3 text-sm font-bold text-white disabled:opacity-40">{recordsLoading ? 'Refreshing…' : 'Refresh records'}</button>
+        </div>
+        <div className="mt-4 grid grid-cols-3 gap-3">
+          <div className="rounded-2xl bg-slate-50 p-4"><p className="text-xs font-bold uppercase text-slate-500">Medication orders</p><p className="mt-1 text-2xl font-black text-slate-900">{records.medicationOrders.length}</p></div>
+          <div className="rounded-2xl bg-slate-50 p-4"><p className="text-xs font-bold uppercase text-slate-500">Lab results</p><p className="mt-1 text-2xl font-black text-slate-900">{records.labResults.length}</p></div>
+          <div className="rounded-2xl bg-slate-50 p-4"><p className="text-xs font-bold uppercase text-slate-500">Visit summaries</p><p className="mt-1 text-2xl font-black text-slate-900">{records.summaries.length}</p></div>
         </div>
       </section>
 
-      <div className="mt-8 grid gap-6 lg:grid-cols-3">
-        <form onSubmit={saveMedicine} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
-          <h2 className="text-xl font-black text-slate-900">Medication order safety check</h2>
-          <p className="mt-1 text-sm text-slate-500">Creates structured order, verification code, and basic safety warnings.</p>
-          <input value={medicine.diagnosis} onChange={(event) => setMedicine((current) => ({ ...current, diagnosis: event.target.value }))} className="mt-4 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Diagnosis / issue" />
-          <input value={medicine.name} onChange={(event) => setMedicine((current) => ({ ...current, name: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Medicine name" />
-          <input value={medicine.dose} onChange={(event) => setMedicine((current) => ({ ...current, dose: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Dose" />
-          <input value={medicine.frequency} onChange={(event) => setMedicine((current) => ({ ...current, frequency: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Frequency" />
-          <textarea value={medicine.allergies} onChange={(event) => setMedicine((current) => ({ ...current, allergies: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Allergies, one per line" />
-          <textarea value={medicine.current} onChange={(event) => setMedicine((current) => ({ ...current, current: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Current medicines, one per line" />
-          <select value={medicine.status} onChange={(event) => setMedicine((current) => ({ ...current, status: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none"><option>draft</option><option>issued</option></select>
-          <button type="submit" disabled={loading} className="mt-4 w-full rounded-2xl bg-brand-700 px-4 py-3 text-sm font-bold text-white hover:bg-brand-600 disabled:bg-slate-300">{loading ? 'Saving...' : 'Save medication order'}</button>
+      <div className="mt-8 grid gap-6 xl:grid-cols-3">
+        <form onSubmit={saveMedicine} className="min-w-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
+          <h2 className="text-xl font-black text-slate-900">Medication order</h2>
+          <p className="mt-1 text-sm text-slate-500">Stores the prescription order, signature/verification workflow data, and safety warnings. No full interaction database is included.</p>
+          <label className="mt-4 block text-sm font-bold text-slate-700">Diagnosis / clinical indication<input value={medicine.diagnosis} onChange={(event) => setMedicine((current) => ({ ...current, diagnosis: event.target.value }))} className={fieldClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Medicine name<input value={medicine.name} onChange={(event) => setMedicine((current) => ({ ...current, name: event.target.value }))} className={fieldClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Dose<input value={medicine.dose} onChange={(event) => setMedicine((current) => ({ ...current, dose: event.target.value }))} className={fieldClass} placeholder="Enter dose" /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Route<input value={medicine.route} onChange={(event) => setMedicine((current) => ({ ...current, route: event.target.value }))} className={fieldClass} placeholder="Oral, topical, etc." /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Frequency<input value={medicine.frequency} onChange={(event) => setMedicine((current) => ({ ...current, frequency: event.target.value }))} className={fieldClass} placeholder="How often" /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Duration<input value={medicine.duration} onChange={(event) => setMedicine((current) => ({ ...current, duration: event.target.value }))} className={fieldClass} placeholder="How long" /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Quantity<input value={medicine.quantity} onChange={(event) => setMedicine((current) => ({ ...current, quantity: event.target.value }))} className={fieldClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Instructions<textarea value={medicine.instructions} onChange={(event) => setMedicine((current) => ({ ...current, instructions: event.target.value }))} rows={4} className={areaClass} placeholder="Additional instructions…" /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Known allergies (one per line)<textarea value={medicine.allergies} onChange={(event) => setMedicine((current) => ({ ...current, allergies: event.target.value }))} rows={4} className={areaClass} placeholder="Enter each known allergy on a new line" /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Current medicines (one per line)<textarea value={medicine.current} onChange={(event) => setMedicine((current) => ({ ...current, current: event.target.value }))} rows={4} className={areaClass} placeholder="Enter each current medicine on a new line" /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Order status<select value={medicine.status} onChange={(event) => setMedicine((current) => ({ ...current, status: event.target.value }))} className={fieldClass}><option>draft</option><option>issued</option></select></label>
+          <button type="submit" disabled={loading || !activePatientId || !activeDoctorId} className="mt-4 w-full rounded-2xl bg-brand-700 px-4 py-3 text-sm font-bold text-white hover:bg-brand-600 disabled:bg-slate-300">{loading ? 'Saving…' : 'Save medication order'}</button>
         </form>
 
-        <form onSubmit={saveLab} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
+        <form onSubmit={saveLab} className="min-w-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
           <h2 className="text-xl font-black text-slate-900">Lab result workflow</h2>
-          <p className="mt-1 text-sm text-slate-500">Stores lab result, abnormal/critical flags, audit record, and Health Passport event.</p>
-          <input value={lab.testName} onChange={(event) => setLab((current) => ({ ...current, testName: event.target.value }))} className="mt-4 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Test name" />
-          <textarea value={lab.resultText} onChange={(event) => setLab((current) => ({ ...current, resultText: event.target.value }))} rows={6} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Result details" />
+          <p className="mt-1 text-sm text-slate-500">Stores typed result fields and abnormal/critical flags for clinician review.</p>
+          <label className="mt-4 block text-sm font-bold text-slate-700">Test name<input value={lab.testName} onChange={(event) => setLab((current) => ({ ...current, testName: event.target.value }))} className={fieldClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Result details<textarea value={lab.resultText} onChange={(event) => setLab((current) => ({ ...current, resultText: event.target.value }))} rows={8} className={areaClass} placeholder="Enter result findings, one item per line if useful" /></label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="text-sm font-bold text-slate-700">Result value<input value={lab.resultValue} onChange={(event) => setLab((current) => ({ ...current, resultValue: event.target.value }))} className={fieldClass} /></label>
+            <label className="text-sm font-bold text-slate-700">Unit<input value={lab.unit} onChange={(event) => setLab((current) => ({ ...current, unit: event.target.value }))} className={fieldClass} /></label>
+          </div>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Reference range<input value={lab.referenceRange} onChange={(event) => setLab((current) => ({ ...current, referenceRange: event.target.value }))} className={fieldClass} /></label>
           <label className="mt-3 flex gap-2 rounded-2xl bg-amber-50 p-3 text-sm font-bold text-amber-700"><input type="checkbox" checked={lab.abnormalFlag} onChange={(event) => setLab((current) => ({ ...current, abnormalFlag: event.target.checked }))} /> Abnormal result</label>
           <label className="mt-3 flex gap-2 rounded-2xl bg-red-50 p-3 text-sm font-bold text-red-700"><input type="checkbox" checked={lab.criticalFlag} onChange={(event) => setLab((current) => ({ ...current, criticalFlag: event.target.checked }))} /> Critical result</label>
-          <button type="submit" disabled={loading} className="mt-4 w-full rounded-2xl bg-amber-600 px-4 py-3 text-sm font-bold text-white hover:bg-amber-700 disabled:bg-slate-300">{loading ? 'Saving...' : 'Save lab result'}</button>
+          <button type="submit" disabled={loading || !activePatientId} className="mt-4 w-full rounded-2xl bg-amber-600 px-4 py-3 text-sm font-bold text-white hover:bg-amber-700 disabled:bg-slate-300">{loading ? 'Saving…' : 'Save lab result'}</button>
         </form>
 
-        <form onSubmit={saveSummary} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
-          <h2 className="text-xl font-black text-slate-900">Final visit summary</h2>
-          <p className="mt-1 text-sm text-slate-500">Creates patient-friendly visit conclusion with follow-up and danger signs.</p>
-          <input value={summary.diagnosis} onChange={(event) => setSummary((current) => ({ ...current, diagnosis: event.target.value }))} className="mt-4 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Diagnosis" />
-          <textarea value={summary.treatmentGiven} onChange={(event) => setSummary((current) => ({ ...current, treatmentGiven: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Treatment given" />
-          <textarea value={summary.medicationSummary} onChange={(event) => setSummary((current) => ({ ...current, medicationSummary: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Medication summary" />
-          <textarea value={summary.labSummary} onChange={(event) => setSummary((current) => ({ ...current, labSummary: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Lab summary" />
-          <textarea value={summary.followUpPlan} onChange={(event) => setSummary((current) => ({ ...current, followUpPlan: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Follow-up plan" />
-          <textarea value={summary.redFlags} onChange={(event) => setSummary((current) => ({ ...current, redFlags: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Danger signs" />
-          <select value={summary.status} onChange={(event) => setSummary((current) => ({ ...current, status: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none"><option>draft</option><option>final</option></select>
-          <button type="submit" disabled={loading} className="mt-4 w-full rounded-2xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-600 disabled:bg-slate-300">{loading ? 'Saving...' : 'Save summary'}</button>
+        <form onSubmit={saveSummary} className="min-w-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
+          <h2 className="text-xl font-black text-slate-900">Consultation summary</h2>
+          <p className="mt-1 text-sm text-slate-500">Record the clinician-approved summary, follow-up plan, and safety-net advice.</p>
+          <label className="mt-4 block text-sm font-bold text-slate-700">Reason for visit<textarea value={summary.reasonForVisit} onChange={(event) => setSummary((current) => ({ ...current, reasonForVisit: event.target.value }))} rows={3} className={areaClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Clinical findings<textarea value={summary.clinicalFindings} onChange={(event) => setSummary((current) => ({ ...current, clinicalFindings: event.target.value }))} rows={5} className={areaClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Diagnosis / assessment<textarea value={summary.diagnosis} onChange={(event) => setSummary((current) => ({ ...current, diagnosis: event.target.value }))} rows={3} className={areaClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Treatment given<textarea value={summary.treatmentGiven} onChange={(event) => setSummary((current) => ({ ...current, treatmentGiven: event.target.value }))} rows={4} className={areaClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Medication summary<textarea value={summary.medicationSummary} onChange={(event) => setSummary((current) => ({ ...current, medicationSummary: event.target.value }))} rows={4} className={areaClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Lab summary<textarea value={summary.labSummary} onChange={(event) => setSummary((current) => ({ ...current, labSummary: event.target.value }))} rows={4} className={areaClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Follow-up plan<textarea value={summary.followUpPlan} onChange={(event) => setSummary((current) => ({ ...current, followUpPlan: event.target.value }))} rows={4} className={areaClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Warning signs<textarea value={summary.redFlags} onChange={(event) => setSummary((current) => ({ ...current, redFlags: event.target.value }))} rows={4} className={areaClass} /></label>
+          <label className="mt-3 block text-sm font-bold text-slate-700">Status<select value={summary.status} onChange={(event) => setSummary((current) => ({ ...current, status: event.target.value }))} className={fieldClass}><option>draft</option><option>final</option></select></label>
+          <button type="submit" disabled={loading || !activePatientId || !activeDoctorId} className="mt-4 w-full rounded-2xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-600 disabled:bg-slate-300">{loading ? 'Saving…' : 'Save consultation summary'}</button>
         </form>
       </div>
 
-      {output && <pre className="mt-8 max-h-[360px] overflow-auto rounded-3xl bg-slate-950 p-5 text-xs text-slate-100">{JSON.stringify(output, null, 2)}</pre>}
+      <section className="mt-8 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div><h2 className="text-2xl font-black text-slate-900">Saved clinical records</h2><p className="mt-1 text-sm text-slate-500">These tables are loaded from Supabase for the patient ID above.</p></div>
+          <button type="button" onClick={refreshRecords} disabled={!activePatientId || recordsLoading} className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white disabled:opacity-40">{recordsLoading ? 'Loading…' : 'Reload tables'}</button>
+        </div>
+
+        <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-200 p-5"><h3 className="font-black text-slate-900">Medication orders</h3></div>
+          <div className="overflow-x-auto">
+            <table className="min-w-[1000px] w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="p-4">Date</th><th className="p-4">Diagnosis</th><th className="p-4">Medicines / dose / route</th><th className="p-4">Frequency / duration</th><th className="p-4">Status</th><th className="p-4">Warnings</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {records.medicationOrders.map((order) => <tr key={order.id} className="align-top"><td className="p-4 whitespace-nowrap">{shortDate(order.created_at)}</td><td className="p-4 max-w-[220px] whitespace-pre-wrap">{order.diagnosis || '—'}</td><td className="p-4">{(order.items || []).map((item) => <div key={item.id} className="mb-2 whitespace-pre-wrap"><strong>{item.medicine_name}</strong><br />{[item.dose, item.route].filter(Boolean).join(' · ') || 'Dose/route not recorded'}</div>)}</td><td className="p-4">{(order.items || []).map((item) => <div key={item.id} className="mb-2 whitespace-pre-wrap">{[item.frequency, item.duration].filter(Boolean).join(' · ') || '—'}</div>)}</td><td className="p-4">{order.status || 'draft'}</td><td className="p-4 max-w-[280px] whitespace-pre-wrap">{(order.safetyChecks || []).map((check) => `${check.severity}: ${check.message}`).join('\n') || 'No warnings returned'}</td></tr>)}
+                {records.medicationOrders.length === 0 && <tr><td colSpan={6} className="p-6 text-center text-slate-500">No medication orders found for this patient.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-200 p-5"><h3 className="font-black text-slate-900">Lab results</h3></div>
+          <div className="overflow-x-auto">
+            <table className="min-w-[900px] w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="p-4">Date</th><th className="p-4">Test</th><th className="p-4">Result</th><th className="p-4">Value / unit</th><th className="p-4">Reference</th><th className="p-4">Flags</th><th className="p-4">Status</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {records.labResults.map((item) => <tr key={item.id} className="align-top"><td className="p-4 whitespace-nowrap">{shortDate(item.created_at)}</td><td className="p-4">{item.test_name}</td><td className="p-4 max-w-[260px] whitespace-pre-wrap">{item.result_text || '—'}</td><td className="p-4">{[item.result_value, item.unit].filter(Boolean).join(' ') || '—'}</td><td className="p-4">{item.reference_range || '—'}</td><td className="p-4">{item.critical_flag ? 'CRITICAL' : item.abnormal_flag ? 'ABNORMAL' : '—'}</td><td className="p-4">{item.status || 'uploaded'}</td></tr>)}
+                {records.labResults.length === 0 && <tr><td colSpan={7} className="p-6 text-center text-slate-500">No lab results found for this patient.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-200 p-5"><h3 className="font-black text-slate-900">Consultation summaries</h3></div>
+          <div className="overflow-x-auto">
+            <table className="min-w-[1000px] w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="p-4">Date</th><th className="p-4">Diagnosis</th><th className="p-4">Reason / findings</th><th className="p-4">Treatment / medication</th><th className="p-4">Lab / follow-up / warnings</th><th className="p-4">Status</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {records.summaries.map((item) => <tr key={item.id} className="align-top"><td className="p-4 whitespace-nowrap">{shortDate(item.finalized_at || item.created_at)}</td><td className="p-4 max-w-[200px] whitespace-pre-wrap">{item.diagnosis || '—'}</td><td className="p-4 max-w-[260px] whitespace-pre-wrap">{[item.reason_for_visit, item.clinical_findings].filter(Boolean).join('\n\n') || '—'}</td><td className="p-4 max-w-[260px] whitespace-pre-wrap">{[item.treatment_given, item.medication_summary].filter(Boolean).join('\n\n') || '—'}</td><td className="p-4 max-w-[300px] whitespace-pre-wrap">{[['Labs', item.lab_summary], ['Follow-up', item.follow_up_plan], ['Warning signs', item.red_flags]].filter((pair) => pair[1]).map((pair) => pair.join(': ')).join('\n\n') || '—'}</td><td className="p-4">{item.status || 'draft'}</td></tr>)}
+                {records.summaries.length === 0 && <tr><td colSpan={6} className="p-6 text-center text-slate-500">No consultation summaries found for this patient.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      {output && <details className="mt-8 rounded-3xl bg-slate-950 p-5 text-xs text-slate-100"><summary className="cursor-pointer font-bold">Latest API response</summary><pre className="mt-4 overflow-auto whitespace-pre-wrap">{JSON.stringify(output, null, 2)}</pre></details>}
     </main>
   )
 }
