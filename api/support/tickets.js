@@ -343,8 +343,11 @@ function isNegatedHealthSignal(text, matchIndex) {
 
 function hasCurrentHealthEmergencySignal(message) {
   const text = String(message || '')
-  const hasCurrentContext = /\b(i|i'm|my|we|he|she|they|my child|my baby|my father|my mother|my friend|the patient|currently|right now|just happened)\b/i.test(text)
+  const hasCurrentContext = /\b(?:right now|currently|just happened|just started|suddenly|i (?:have|am having|am experiencing|can't|cannot|am not breathing)|i'm (?:having|experiencing)|(?:my \w+|he|she|they|we|the patient) (?:has|have|is|are|was|were|isn't|aren't|can't|cannot|having|experiencing))\b/i.test(text)
   if (!hasCurrentContext) return false
+  const historicalOnly = /\b(?:history of|years? ago|last (?:week|month|year)|previously|in the past|used to|when i was|no longer|resolved)\b/i.test(text)
+  const explicitlyCurrent = /\b(?:right now|currently|just happened|just started|suddenly|today)\b/i.test(text)
+  if (historicalOnly && !explicitlyCurrent) return false
 
   return HEALTH_EMERGENCY_PATTERNS.some((pattern) => {
     const match = pattern.exec(text)
