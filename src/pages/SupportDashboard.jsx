@@ -33,6 +33,7 @@ function SupportDashboard() {
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [notes, setNotes] = useState('')
   const [assignedTo, setAssignedTo] = useState('')
 
@@ -91,6 +92,7 @@ function SupportDashboard() {
     if (!selected?.id) return
     setSaving(true)
     setError('')
+    setNotice('')
     try {
       const response = await apiFetch('/api/support/tickets', {
         method: 'PATCH',
@@ -101,6 +103,9 @@ function SupportDashboard() {
       if (!response.ok) throw new Error(payload.error || 'Could not update request.')
       setSelected(payload.ticket)
       setTickets((current) => current.map((ticket) => ticket.id === payload.ticket.id ? payload.ticket : ticket))
+      if (payload.assignmentEmail?.sent) setNotice(`Secure assignment link emailed to ${assignedTo}. The link expires in 24 hours.`)
+      else if (assignedTo && assignedTo !== selected.assigned_to) setNotice(`Case saved, but assignment email was not sent: ${payload.assignmentEmail?.reason || 'Check SMTP configuration and support SQL tables.'}`)
+      else setNotice('Support request updated.')
     } catch (saveError) {
       setError(saveError.message || 'Could not update request.')
     } finally {
@@ -143,6 +148,7 @@ function SupportDashboard() {
         </div>
 
         {error && <p className="mt-4 rounded-2xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">{error}</p>}
+        {notice && <p className="mt-4 rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-700">{notice}</p>}
 
         <div className="mt-8 grid gap-6 lg:grid-cols-[0.9fr_1.1fr]">
           <div className="max-h-[620px] space-y-3 overflow-y-auto pr-1">
@@ -181,7 +187,8 @@ function SupportDashboard() {
                 </div>
                 <div className="mt-5 rounded-2xl bg-white p-4 text-sm leading-7 text-slate-700 whitespace-pre-wrap">{selected.complaint || 'No details provided.'}</div>
                 <div className="mt-5 grid gap-3 sm:grid-cols-2">
-                  <label className="space-y-1 text-sm font-semibold text-slate-700">Assigned to<input value={assignedTo} onChange={(event) => setAssignedTo(event.target.value)} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none focus:border-brand-400" placeholder="Agent name or email" /></label>
+                  <label className="space-y-1 text-sm font-semibold text-slate-700">Assign to staff email<input value={assignedTo} onChange={(event) => setAssignedTo(event.target.value)} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none focus:border-brand-400" placeholder="staff.member@globaldoctorconnect.com" /></label>
+                  <p className="sm:col-span-2 -mt-1 text-xs leading-5 text-slate-500">Enter the staff member’s work email. Saving a new assignment sends a secure, single-use 24-hour access link to that mailbox.</p>
                   <label className="space-y-1 text-sm font-semibold text-slate-700">Status<select value={selected.status || 'new'} onChange={(event) => setSelected((current) => ({ ...current, status: event.target.value }))} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none focus:border-brand-400"><option>new</option><option>open</option><option>assigned</option><option>closed</option></select></label>
                 </div>
                 <label className="mt-4 block space-y-1 text-sm font-semibold text-slate-700">Internal notes<textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={5} className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none focus:border-brand-400" /></label>
