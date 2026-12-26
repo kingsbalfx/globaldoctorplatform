@@ -1,6 +1,6 @@
 # GlobalDoctorConnect: Supabase and Voice Support Setup
 
-This document explains the database migration and runtime settings needed for the Phase 1–5 workflows, including assigned support staff and the support voice assistant.
+This document explains the database migration and runtime settings needed for the Phase 1–5 workflows, assigned support staff, patient-facing Health AI, platform support AI, and browser-based voice input/output.
 
 ## 1. Database migration
 
@@ -37,12 +37,15 @@ The assigned-staff inbox, one-time staff sign-in, and support message workflow i
 
 Create the `support-documents` bucket in Supabase Storage as a private bucket. Do not make patient/support uploads public. The API creates temporary signed URLs when an authorised dashboard opens a file.
 
-### AI support assistant
+### OpenAI assistants
 
-- `OPENAI_API_KEY`: required for generated AI support responses. Keep it server-side only.
-- `OPENAI_SUPPORT_MODEL`: optional model override. Defaults to `gpt-6.3-astra` in the current server implementation.
+- `OPENAI_API_KEY`: required for generated AI responses. Keep it server-side only.
+- `OPENAI_SUPPORT_MODEL`: optional model override for platform-support conversations. Defaults to `gpt-6.3-astra` in the current server implementation.
+- `OPENAI_HEALTH_MODEL`: optional separate model override for patient Health AI. If unset, it inherits `OPENAI_SUPPORT_MODEL`, then the current server default.
 
-Without OPENAI_API_KEY, the widget falls back to deterministic basic navigation replies. Speech-to-text and spoken replies are provided by the user's browser; they are not a server-side real-time speech model.
+Never add these values as `VITE_` variables. The browser calls the server endpoint; the OpenAI key is not sent to the client. Without the key, platform support falls back to basic navigation replies and the Health AI cannot answer normal clinical questions. The server can still return its limited urgent-symptom safety messages before checking the key.
+
+Speech-to-text and spoken replies are provided by the user's browser; they are not a server-side real-time speech model.
 
 ## 3. Assigned staff workflow
 
@@ -55,17 +58,41 @@ Without OPENAI_API_KEY, the widget falls back to deterministic basic navigation 
 
 Assignment email will not be delivered unless SMTP is configured and the Supabase feature migration has been run.
 
-## 4. Voice support workflow
+## 4. Patient Health AI, platform support, and voice
 
+### Patient Health & Medicines mode
+
+- The Patient portal opens in **Health & medicines** mode by default. Patients can ask symptom and general health questions without first creating a customer-support ticket.
+- The UI sends these messages to `/api/support/tickets?module=health-assistant`.
+- The separate platform-support mode continues to use `/api/support/tickets?module=assistant` and retains the support-ticket intake requirement.
+- The health assistant can explain general symptoms and health concepts, ask focused follow-up questions, describe medicine uses and common safety precautions, provide cautious urgency guidance, and suggest an appropriate type of clinician.
+- Specialist suggestions are limited to specialties currently present in the platform directory: General Practitioner, Cardiology, Dermatology, Psychiatry, Pediatrics, Oncology, Orthopedics, Neurology, Urology, Obstetrics & Gynecology/Gynaecologist, and Ophthalmology. For unclear symptoms or a specialty not represented in the directory, the assistant should recommend starting with a General Practitioner or an appropriate local health facility.
+- The assistant must not claim a specific doctor is available, diagnose a condition, prescribe, select a medicine for an undiagnosed complaint, calculate an individualized dose, or tell a patient to start, stop, or change a prescribed medicine. For personalized medicine decisions, it directs the patient to a licensed clinician or pharmacist.
+- Current symptom patterns that match the server's limited emergency rules are escalated to emergency care instead of routine specialist booking. These rules are a safety net, not a comprehensive or clinically validated triage engine.
+
+### Platform support and voice
+
+- Platform support chat remains available after the user submits a support request.
 - Request form: browser speech recognition can dictate the request into the resizable details field before the ticket is submitted.
-- Assistant chat: after a support request is submitted, the chat sends text to `/api/support/tickets?module=assistant` through the consolidated support API.
-- AI answer: when OPENAI_API_KEY is configured, the server calls the OpenAI Responses API. The key is never sent to the browser.
 - Spoken answer: switch Voice on to have the browser's text-to-speech engine read the assistant reply.
 - Language: English, Hausa, Yoruba, Igbo, Arabic, and French locales are selected where supported by the user's browser and operating system.
 
-Browser speech recognition and speech synthesis are not available in every browser, operating system, or language pack. A text input path remains available.
+Browser speech recognition and speech synthesis are not available in every browser, operating system, or language pack. A text input path remains available. This is browser-native speech input/output, not a real-time two-way audio session with a dedicated voice model.
 
-The assistant is restricted to non-clinical platform support. It must not diagnose, interpret lab results, recommend medicines, prescribe, or provide treatment instructions. Clinical questions are directed to a licensed clinician; possible emergencies are directed to local emergency services.
+### Clinical, medication, and privacy limits
+
+This release is a patient-facing health-information and care-navigation foundation. It is **not** a clinically validated diagnostic system, prescribing system, emergency service, live drug-interaction checker, or substitute for a licensed clinician or pharmacist. It does not currently retrieve from a verified, continuously updated clinical guideline or drug-monograph database. The AI prompt alone cannot make medical answers complete or clinically authoritative.
+
+The health API sends recent chat turns as conversation context and sets `store: false` in its OpenAI Responses API request. This route does not write the chat transcript to Supabase. This does not replace a full privacy notice, vendor data-processing review, access-control assessment, or retention policy.
+
+Before the Health AI is used for real clinical decision-making, complete all of the following:
+- Have licensed doctors and pharmacists review and approve the scope, symptom escalation rules, medicine content, and patient-facing language.
+- Add a maintained, licensed medicines knowledge source for indications, contraindications, pregnancy/paediatric cautions, adverse effects, and drug-drug interactions. Do not rely on model memory for interaction checking or patient-specific dosing.
+- Validate clinical content against approved and current national/local guidance; run clinical red-team testing covering children, pregnancy, older adults, chronic disease, allergies, overdose, self-harm, emergencies, and misleading/incomplete patient histories.
+- Complete privacy, consent, data-retention, security, role-access, and applicable Nigerian/international regulatory reviews before enabling real patient use.
+- Provide clinician escalation and an auditable process for reviewing safety incidents and outdated content.
+
+Do not market this implementation as a medical-grade or fully validated clinical AI until those release gates have been independently completed.
 
 ## 5. Clinical Safety and Health Passport tables
 
