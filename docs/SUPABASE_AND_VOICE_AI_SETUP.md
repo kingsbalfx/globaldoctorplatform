@@ -4,11 +4,11 @@ This document explains the database migration and runtime settings needed for th
 
 ## 1. Database migration
 
-Run the consolidated additive migration in the Supabase SQL Editor:
+First run `SUPABASE_FULL_REPAIR_SCHEMA.sql` from the repository root only if this Supabase project does not already have the core platform tables. Then run the consolidated Phase 1–5 migration in the Supabase SQL Editor:
 
 `server/SUPABASE_PHASE1_TO_PHASE5.sql`
 
-Run it after your existing core platform schema (patients, doctors, facilities, appointments, and other main platform tables). It creates the Phase 1–5 feature tables, the legacy prescription compatibility table, support tickets/files/messages/notifications, secure staff access-token/session tables, and Phase 5 AI summary tables.
+Run it after the existing core platform schema at the repository root: `SUPABASE_FULL_REPAIR_SCHEMA.sql` (patients, doctors, facilities, appointments, and other main platform tables). It creates the Phase 1–5 feature tables, the legacy prescription compatibility table, support tickets/files/messages/notifications, secure staff access-token/session tables, and Phase 5 AI summary tables.
 
 The migration is idempotent for the included feature tables. It does not delete patient records and does not create or enable Row Level Security policies. Production RLS policies and role-based grants must be reviewed separately before real patient data is enabled.
 
@@ -21,7 +21,7 @@ Set these in the Vercel project settings for every environment that should run s
 - `SUPABASE_URL`: the Supabase project URL.
 - `SUPABASE_SERVICE_ROLE_KEY`: the server-only service role key. Never expose this as a `VITE_` variable or in browser code.
 
-The assigned-staff inbox, one-time staff sign-in, and support message workflow intentionally require the server-side service role key.
+The assigned-staff inbox, one-time staff sign-in, and support message workflow intentionally require the server-side service role key. These actions now share the consolidated `/api/support/tickets` handler to keep the serverless function count lower.
 
 ### Support assignment email and customer replies
 
@@ -58,7 +58,7 @@ Assignment email will not be delivered unless SMTP is configured and the Supabas
 ## 4. Voice support workflow
 
 - Request form: browser speech recognition can dictate the request into the resizable details field before the ticket is submitted.
-- Assistant chat: after a support request is submitted, the chat sends text to `/api/support/assistant`.
+- Assistant chat: after a support request is submitted, the chat sends text to `/api/support/tickets?module=assistant` through the consolidated support API.
 - AI answer: when OPENAI_API_KEY is configured, the server calls the OpenAI Responses API. The key is never sent to the browser.
 - Spoken answer: switch Voice on to have the browser's text-to-speech engine read the assistant reply.
 - Language: English, Hausa, Yoruba, Igbo, Arabic, and French locales are selected where supported by the user's browser and operating system.
