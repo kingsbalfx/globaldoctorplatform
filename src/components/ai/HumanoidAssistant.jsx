@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Bot, CalendarDays, FileText, Languages, MessageCircle, Mic, MicOff, Minus, Send, ShieldCheck, Sparkles, Video, X } from 'lucide-react'
 import SupportIntakeForm from '../support/SupportIntakeForm'
 
@@ -121,6 +121,22 @@ function navigateTo(href) {
   window.location.href = href
 }
 
+function readClinicalActor(portal) {
+  if (typeof window === 'undefined' || !['patient', 'doctor'].includes(portal)) return null
+  try {
+    const storageKey = portal === 'patient' ? 'gd_patient_session' : 'gd_doctor_session'
+    const session = JSON.parse(window.localStorage.getItem(storageKey) || 'null')
+    if (!session?.id || !session?.session_proof) return null
+    return {
+      actorType: portal,
+      actorId: String(session.id),
+      sessionProof: String(session.session_proof),
+    }
+  } catch {
+    return null
+  }
+}
+
 function HumanoidAssistant({ portal = 'landing', docked = true }) {
   const profile = getPortalProfile(portal)
   const dismissedKey = getDismissedKey(portal)
@@ -139,6 +155,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
   const [voiceEnabled, setVoiceEnabled] = useState(false)
   const [assistantLanguage, setAssistantLanguage] = useState('en')
   const [caseCopied, setCaseCopied] = useState(false)
+  const [clinicalAccess, setClinicalAccess] = useState({ loading: false, eligible: false, balance: 0, error: '' })
   const [messages, setMessages] = useState([{
     role: 'assistant',
     text: portal === 'patient' ? 'I am GlobalDoc Health AI. You can ask me about symptoms, general health concerns, medicines, side effects, and which type of clinician may be appropriate. I will ask focused questions when needed and explain when to seek urgent care.' : profile.greeting,
@@ -147,7 +164,49 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
   const recognitionRef = useRef(null)
   const visibleMessages = useMemo(() => messages.slice(-8), [messages])
   const healthChat = portal === 'patient' && assistantMode === 'health'
-  const chatUnlocked = healthChat || Boolean(supportCase?.caseId) || portal === 'platform-admin'
+  const clinicalChat = ['patient', 'doctor'].includes(portal) && assistantMode === 'clinical'
+  const clinicalCost = 0.10
+  const clinicalCanSubmit = clinicalAccess.eligible && clinicalAccess.balance >= clinicalCost
+  const chatUnlocked = healthChat || (clinicalChat && clinicalCanSubmit) || Boolean(supportCase?.caseId) || portal === 'platform-admin'
+
+  useEffect(() => {
+    if (!clinicalChat) return undefined
+    let active = true
+    const actor = readClinicalActor(portal)
+    if (!actor) {
+      setClinicalAccess({
+        loading: false,
+        eligible: false,
+        balance: 0,
+        error: 'Sign in to your registered account to unlock Advanced Clinical AI. Each completed query costs 0.10 token.',
+      })
+      return undefined
+    }
+
+    setClinicalAccess((current) => ({ ...current, loading: true, error: '' }))
+    fetch('/api/support/tickets?module=clinical-assistant', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...actor, action: 'balance' }),
+    })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) throw new Error(data.error || 'Clinical AI access could not be verified.')
+        if (!active) return
+        setClinicalAccess({
+          loading: false,
+          eligible: Boolean(data.eligible),
+          balance: Number(data.balance || 0),
+          error: '',
+        })
+      })
+      .catch((error) => {
+        if (!active) return
+        setClinicalAccess({ loading: false, eligible: false, balance: 0, error: error.message || 'Clinical AI access could not be verified.' })
+      })
+
+    return () => { active = false }
+  }, [clinicalChat, portal])
 
   const copyRequestId = async () => {
     if (!supportCase?.caseId) return
@@ -168,9 +227,13 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
       role: 'assistant',
       text: nextMode === 'health'
         ? 'I am GlobalDoc Health AI. Describe the symptom or medicine question you have. I will provide general information, explain warning signs, and help you identify the appropriate level of care.'
-        : supportCase?.caseId
-          ? 'Platform support chat is active. Tell me what is not working and I will guide you.'
-          : 'For account, booking, payment, document, or platform support, submit the support request form below first. You can still use Health & medicines without opening a support case.',
+        : nextMode === 'clinical'
+          ? portal === 'doctor'
+            ? 'Advanced Clinical Decision Support is available to active doctors whose professional licence has been verified. Each completed query costs 0.10 token from your accumulated doctor balance. Any medicine content is an unsigned draft for your review.'
+            : 'Advanced Clinical AI is available to registered patients with a token balance. Each completed query costs 0.10 token. It can help organise symptoms and care options, but it does not issue a diagnosis or prescription.'
+          : supportCase?.caseId
+            ? 'Platform support chat is active. Tell me what is not working and I will guide you.'
+            : 'For account, booking, payment, document, or platform support, submit the support request form below first. You can still use Health & medicines without opening a support case.',
       routes: [],
     }])
   }
@@ -191,15 +254,22 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     const cleanValue = String(value || '').trim()
     if (!cleanValue || mode === 'thinking') return
     if (!chatUnlocked) {
-      setMessages((prev) => [...prev, { role: 'assistant', text: 'Please submit the support request form first. You only need a valid email, your name, request details, and optional documents.', routes: [{ label: 'Track Request', href: '/request-tracker' }] }])
+      const lockMessage = clinicalChat
+        ? clinicalAccess.error || (clinicalAccess.eligible
+          ? 'Your balance is below 0.10 token. Add tokens before submitting another clinical AI query.'
+          : 'Sign in to a registered account. Doctor access also requires a verified professional licence.')
+        : 'Please submit the support request form first. You only need a valid email, your name, request details, and optional documents.'
+      setMessages((prev) => [...prev, { role: 'assistant', text: lockMessage, routes: clinicalChat ? [] : [{ label: 'Track Request', href: '/request-tracker' }] }])
       return
     }
     setMode('thinking')
     setMessages((prev) => [...prev, { role: 'user', text: cleanValue }])
     setInput('')
-    let answer = healthChat ? { text: '', routes: [] } : buildResponse(cleanValue, portal, supportCase)
+    let answer = (healthChat || clinicalChat) ? { text: '', routes: [] } : buildResponse(cleanValue, portal, supportCase)
+    const clinicalActor = clinicalChat ? readClinicalActor(portal) : null
     try {
-      const moduleName = healthChat ? 'health-assistant' : 'assistant'
+      if (clinicalChat && !clinicalActor) throw new Error('Sign in with your registered patient or doctor account to use Advanced Clinical AI.')
+      const moduleName = clinicalChat ? 'clinical-assistant' : healthChat ? 'health-assistant' : 'assistant'
       const response = await fetch('/api/support/tickets?module=' + moduleName, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -209,24 +279,38 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
           language: languageLabels[assistantLanguage] || 'English',
           caseId: supportCase?.caseId || '',
           history: messages.slice(-6).map((item) => ({ role: item.role, text: item.text })),
+          ...(clinicalActor || {}),
         }),
       })
       const data = await response.json().catch(() => ({}))
       if (response.ok && data.answer) {
         const specialistMentioned = /\b(specialist|general practitioner|cardiolog|dermatolog|psychiatr|pediatric|oncolog|orthop|neurolog|urolog|gynaecolog|obstetric|ophthalmolog|doctor|clinician)\b/i.test(data.answer)
-        const routes = healthChat
-          ? (!data.urgent && specialistMentioned ? [{ label: 'Find a specialist', href: '/#search' }] : [])
+        const routes = (healthChat || clinicalChat)
+          ? (portal === 'patient' && specialistMentioned ? [{ label: 'Find a specialist', href: '/#search' }] : [])
           : findRoutes(cleanValue + ' ' + data.answer)
-        answer = { text: data.answer, routes }
+        const usageNote = clinicalChat
+          ? '\n\nUsage: 0.10 token deducted. Remaining balance: ' + Number(data.balance || 0).toFixed(2) + ' tokens.'
+          : ''
+        answer = { text: data.answer + usageNote, routes }
+        if (clinicalChat) {
+          setClinicalAccess({ loading: false, eligible: true, balance: Number(data.balance || 0), error: '' })
+        }
       } else {
-        answer = healthChat
+        if (clinicalChat && Number.isFinite(Number(data.balance))) {
+          setClinicalAccess((current) => ({ ...current, balance: Number(data.balance) }))
+        }
+        answer = clinicalChat
+          ? { text: data.error || 'Advanced Clinical AI could not complete this request. No tokens were deducted.', routes: [] }
+          : healthChat
+            ? { text: 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
+            : { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
+      }
+    } catch (error) {
+      answer = clinicalChat
+        ? { text: error.message || 'Advanced Clinical AI is unavailable. No tokens were deducted.', routes: [] }
+        : healthChat
           ? { text: 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
           : { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
-      }
-    } catch {
-      answer = healthChat
-        ? { text: 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
-        : { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
     }
     setMessages((prev) => [...prev, { role: 'assistant', text: answer.text, routes: answer.routes || [] }])
     setMode('idle')
@@ -235,7 +319,10 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
 
   const startVoiceInput = () => {
     if (!chatUnlocked) {
-      setMessages((prev) => [...prev, { role: 'assistant', text: 'Submit the request form first, then voice chat will be available.', routes: [] }])
+      const lockMessage = clinicalChat
+        ? clinicalAccess.error || (clinicalAccess.eligible ? 'Your balance is below 0.10 token. Add tokens before using voice queries.' : 'Sign in to your registered account to unlock Advanced Clinical AI.')
+        : 'Submit the request form first, then voice chat will be available.'
+      setMessages((prev) => [...prev, { role: 'assistant', text: lockMessage, routes: [] }])
       return
     }
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
@@ -287,24 +374,35 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     setPanelState('closed')
   }
 
-  const cards = healthChat
+  const cards = clinicalChat
     ? [
-      { icon: MessageCircle, label: 'Symptom guidance', body: 'Understand common causes and when symptoms need care.' },
-      { icon: ShieldCheck, label: 'Safety first', body: 'Recognise warning signs and when to seek urgent help.' },
-      { icon: FileText, label: 'Medicine information', body: 'Learn general uses, side effects, and medicine precautions.' },
-      { icon: CalendarDays, label: 'Specialist direction', body: 'Find the type of clinician who may be appropriate.' },
+      { icon: ShieldCheck, label: 'Clinical decision support', body: portal === 'doctor' ? 'Review differential diagnoses, red flags, and investigations.' : 'Organise symptoms and understand urgency and next steps.' },
+      { icon: FileText, label: 'Medication safety', body: portal === 'doctor' ? 'Prepare unsigned drafts; verify every medicine independently.' : 'Review medicine questions without receiving a prescription.' },
+      { icon: CalendarDays, label: 'Care navigation', body: 'Identify the appropriate clinician or specialist.' },
+      { icon: MessageCircle, label: 'Usage metering', body: '0.10 token is charged for each completed query.' },
     ]
-    : [
-      { icon: MessageCircle, label: 'Request first', body: 'Collects email, request details, and documents before chat.' },
-      { icon: CalendarDays, label: 'Route guide', body: 'Takes users to the right page.' },
-      { icon: Video, label: 'Video help', body: 'Guides users to video areas.' },
-      { icon: ShieldCheck, label: 'Track request', body: 'You can track an existing request anytime.' },
-    ]
-  const quickActions = healthChat
-    ? ['I have a symptom', 'What does this medicine do?', 'Could this be urgent?', 'Which specialist should I see?']
-    : portal === 'patient'
-      ? ['Book a visit', 'Upload files', 'Start video', 'Contact support']
-      : profile.quickActions
+    : healthChat
+      ? [
+        { icon: MessageCircle, label: 'Symptom guidance', body: 'Understand common causes and when symptoms need care.' },
+        { icon: ShieldCheck, label: 'Safety first', body: 'Recognise warning signs and when to seek urgent help.' },
+        { icon: FileText, label: 'Medicine information', body: 'Learn general uses, side effects, and medicine precautions.' },
+        { icon: CalendarDays, label: 'Specialist direction', body: 'Find the type of clinician who may be appropriate.' },
+      ]
+      : [
+        { icon: MessageCircle, label: 'Request first', body: 'Collects email, request details, and documents before chat.' },
+        { icon: CalendarDays, label: 'Route guide', body: 'Takes users to the right page.' },
+        { icon: Video, label: 'Video help', body: 'Guides users to video areas.' },
+        { icon: ShieldCheck, label: 'Track request', body: 'You can track an existing request anytime.' },
+      ]
+  const quickActions = clinicalChat
+    ? portal === 'doctor'
+      ? ['Review this clinical case', 'List differential diagnoses', 'What investigations should I consider?', 'Prepare an unsigned prescription draft']
+      : ['Assess my symptoms', 'Explain this test result', 'How urgent is this?', 'Which specialist may help?']
+    : healthChat
+      ? ['I have a symptom', 'What does this medicine do?', 'Could this be urgent?', 'Which specialist should I see?']
+      : portal === 'patient'
+        ? ['Book a visit', 'Upload files', 'Start video', 'Contact support']
+        : profile.quickActions
 
   if (panelState === 'closed') return null
 
@@ -326,9 +424,9 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
           <div className="bg-gradient-to-br from-slate-950 via-brand-800 to-brand-600 p-5 text-white">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
               <div>
-                <p className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-brand-50"><Sparkles className="h-3.5 w-3.5" /> {healthChat ? 'Health guidance' : portal === 'patient' ? 'Platform help' : profile.badge}</p>
-                <h2 className="mt-3 text-xl font-bold">{healthChat ? profile.title : portal === 'patient' ? 'Patient Platform Support' : profile.title}</h2>
-                <p className="mt-2 text-sm leading-6 text-brand-50/90">{healthChat ? 'Ask about symptoms, general health concerns, medicines, and care options.' : chatUnlocked ? 'Chat is active. Your Request ID stays visible below.' : 'Submit a new request, or track an existing request anytime.'}</p>
+                <p className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-brand-50"><Sparkles className="h-3.5 w-3.5" /> {clinicalChat ? 'Advanced clinical support' : healthChat ? 'Health guidance' : portal === 'patient' ? 'Platform help' : profile.badge}</p>
+                <h2 className="mt-3 text-xl font-bold">{clinicalChat ? 'Advanced Clinical AI' : healthChat ? profile.title : portal === 'patient' ? 'Patient Platform Support' : profile.title}</h2>
+                <p className="mt-2 text-sm leading-6 text-brand-50/90">{clinicalChat ? 'Registered-account access · 0.10 token per completed query.' : healthChat ? 'Ask about symptoms, general health concerns, medicines, and care options.' : chatUnlocked ? 'Chat is active. Your Request ID stays visible below.' : 'Submit a new request, or track an existing request anytime.'}</p>
               </div>
               <div className="flex items-center gap-2">
                 <button type="button" onClick={minimizeAssistant} className="flex h-9 items-center gap-1 rounded-full bg-white/10 px-3 text-sm font-semibold text-white hover:bg-white/20" aria-label="Minimize AI assistant" title="Minimize"><Minus className="h-4 w-4" /> Minimize</button>
@@ -344,15 +442,38 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
           </div>
 
           <div className="max-h-[68vh] overflow-y-auto p-5">
-            {portal === 'patient' && (
-              <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={() => switchAssistantMode('health')} className={`rounded-xl px-3 py-3 text-xs font-bold transition ${healthChat ? 'bg-brand-700 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Health & medicines</button>
-                <button type="button" onClick={() => switchAssistantMode('support')} className={`rounded-xl px-3 py-3 text-xs font-bold transition ${!healthChat ? 'bg-brand-700 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Platform support</button>
+            {['patient', 'doctor'].includes(portal) && (
+              <div className={`grid gap-2 ${portal === 'patient' ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                {portal === 'patient' && (
+                  <button type="button" onClick={() => switchAssistantMode('health')} className={`rounded-xl px-2 py-3 text-xs font-bold transition ${healthChat ? 'bg-brand-700 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Health & medicines</button>
+                )}
+                <button type="button" onClick={() => switchAssistantMode('clinical')} className={`rounded-xl px-2 py-3 text-xs font-bold transition ${clinicalChat ? 'bg-brand-700 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Advanced Clinical AI · 0.10</button>
+                <button type="button" onClick={() => switchAssistantMode('support')} className={`rounded-xl px-2 py-3 text-xs font-bold transition ${assistantMode === 'support' ? 'bg-brand-700 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Platform support</button>
               </div>
             )}
             {healthChat && (
               <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
-                Health information and care navigation only. This AI does not diagnose, prescribe, or replace a clinician. Do not use this chat for emergencies.
+                General health information and care navigation only. This AI does not diagnose, prescribe, or replace a clinician. Do not use this chat for emergencies.
+              </div>
+            )}
+            {clinicalChat && (
+              <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+                {portal === 'doctor'
+                  ? 'Clinical decision support for licence-verified doctors only. Any prescription wording is an unsigned draft. The doctor must verify all information and make the final decision.'
+                  : 'For registered patients only. This tool gives decision-support information, not a confirmed diagnosis or prescription. Seek emergency care for urgent warning signs.'}
+                <p className="mt-2 font-bold">Price: 0.10 token per completed query.</p>
+              </div>
+            )}
+            {clinicalChat && (
+              <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+                {clinicalAccess.loading
+                  ? 'Checking your registered account and token balance…'
+                  : clinicalAccess.eligible
+                    ? `Available balance: ${clinicalAccess.balance.toFixed(2)} tokens.`
+                    : clinicalAccess.error || 'Sign in to a registered account. Doctors must have a verified, active professional licence.'}
+                {clinicalAccess.eligible && clinicalAccess.balance < clinicalCost && (
+                  <p className="mt-2 font-bold text-amber-700">Insufficient balance. Add tokens before submitting another query.</p>
+                )}
               </div>
             )}
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -417,11 +538,11 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
               </div>
               <button type="button" onClick={() => setVoiceEnabled((value) => !value)} disabled={!chatUnlocked} className={`rounded-full px-3 py-2 text-xs font-bold ${voiceEnabled ? 'bg-brand-700 text-white' : 'bg-white text-slate-600'} shadow-sm disabled:opacity-40`} title="Toggle spoken replies">{voiceEnabled ? 'Voice on' : 'Voice off'}</button>
               <button type="button" onClick={mode === 'listening' ? () => recognitionRef.current?.stop?.() : startVoiceInput} disabled={!chatUnlocked} className={`rounded-full p-3 ${mode === 'listening' ? 'bg-red-600 text-white' : 'bg-white text-slate-600'} shadow-sm disabled:opacity-40`} title="Voice input">{mode === 'listening' ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}</button>
-              <div className="flex min-w-0 flex-1 items-start gap-2 rounded-2xl bg-white px-4 py-2 shadow-sm"><MessageCircle className="mt-1 h-4 w-4 shrink-0 text-slate-400" /><textarea rows={2} disabled={!chatUnlocked} value={input} onChange={(event) => setInput(event.target.value)} placeholder={chatUnlocked ? (healthChat ? 'Describe your symptom or ask about a medicine...' : 'Ask about bookings, account, files, or support...') : 'Submit a support request to unlock chat'} aria-label={healthChat ? 'Describe your health question' : 'Describe your support question'} className="max-h-32 min-h-10 min-w-0 flex-1 resize-y bg-transparent text-sm leading-6 outline-none disabled:cursor-not-allowed" /></div>
+              <div className="flex min-w-0 flex-1 items-start gap-2 rounded-2xl bg-white px-4 py-2 shadow-sm"><MessageCircle className="mt-1 h-4 w-4 shrink-0 text-slate-400" /><textarea rows={2} disabled={!chatUnlocked} value={input} onChange={(event) => setInput(event.target.value)} placeholder={chatUnlocked ? (clinicalChat ? (portal === 'doctor' ? 'Enter clinical case, history, findings, tests, and medicines...' : 'Describe your health concern or test result...') : healthChat ? 'Describe your symptom or ask about a medicine...' : 'Ask about bookings, account, files, or support...') : clinicalChat ? 'Sign in and hold at least 0.10 token to continue' : 'Submit a support request to unlock chat'} aria-label={clinicalChat ? 'Describe your clinical case' : healthChat ? 'Describe your health question' : 'Describe your support question'} className="max-h-32 min-h-10 min-w-0 flex-1 resize-y bg-transparent text-sm leading-6 outline-none disabled:cursor-not-allowed" /></div>
               <button type="submit" disabled={!chatUnlocked} className="rounded-full bg-brand-700 p-3 text-white shadow-lg shadow-brand-700/20 hover:bg-brand-600 disabled:bg-slate-300"><Send className="h-4 w-4" /></button>
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-              <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><FileText className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {healthChat ? 'General health guidance only — not a diagnosis or prescription.' : supportCase?.caseId ? `Active Request ID: ${supportCase.caseId}` : 'Support request is required before chat.'}</p>
+              <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><FileText className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {clinicalChat ? `0.10 token/query · Balance: ${clinicalAccess.balance.toFixed(2)} · ${portal === 'doctor' ? 'Unsigned drafts only' : 'No prescriptions'}` : healthChat ? 'General health guidance only — not a diagnosis or prescription.' : supportCase?.caseId ? `Active Request ID: ${supportCase.caseId}` : 'Support request is required before chat.'}</p>
               <button type="button" onClick={cancelAssistant} className="text-xs font-bold text-red-600 hover:text-red-700">Cancel assistant</button>
             </div>
           </form>
