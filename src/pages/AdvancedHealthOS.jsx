@@ -222,7 +222,7 @@ function AdvancedHealthOS() {
   const clinicalNotes = passport?.clinicalNotes || []
   const consentRows = passport?.consents || []
   const consentHistoryRows = passport?.consentHistory || []
-  const documentRows = [...(passport?.files || []), ...(passport?.healthRecords || [])]
+  const documentRows = passport?.files || []
 
   return (
     <main className="mx-auto max-w-7xl px-6 py-10 sm:px-8">
