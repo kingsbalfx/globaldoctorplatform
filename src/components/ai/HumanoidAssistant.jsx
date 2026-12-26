@@ -150,6 +150,15 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
   })
   const [supportCase, setSupportCase] = useState(null)
   const [assistantMode, setAssistantMode] = useState(portal === 'patient' ? 'health' : 'support')
+  const [assistantIdentityKey, setAssistantIdentityKey] = useState(() => {
+    const actor = readClinicalActor(portal)
+    return portal + ':' + (actor?.actorId || 'signed-out')
+  })
+  const currentAssistantIdentityKey = (() => {
+    const actor = readClinicalActor(portal)
+    return portal + ':' + (actor?.actorId || 'signed-out')
+  })()
+  const assistantIdentityReady = assistantIdentityKey === currentAssistantIdentityKey
   const [input, setInput] = useState('')
   const [mode, setMode] = useState('idle')
   const [voiceEnabled, setVoiceEnabled] = useState(false)
@@ -162,13 +171,30 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     routes: [],
   }])
   const recognitionRef = useRef(null)
-  const visibleMessages = useMemo(() => messages.slice(-8), [messages])
+  const visibleMessages = useMemo(
+    () => assistantIdentityReady ? messages.slice(-8) : [],
+    [messages, assistantIdentityReady]
+  )
   const healthChat = portal === 'patient' && assistantMode === 'health'
   const clinicalChat = ['patient', 'doctor'].includes(portal) && assistantMode === 'clinical'
   const clinicalCost = 0.10
   const clinicalCanSubmit = clinicalAccess.eligible && clinicalAccess.balance >= clinicalCost
-  const chatUnlocked = healthChat || (clinicalChat && clinicalAccess.eligible) || Boolean(supportCase?.caseId) || portal === 'platform-admin'
-  const canSend = healthChat || (clinicalChat && clinicalCanSubmit) || Boolean(supportCase?.caseId) || portal === 'platform-admin'
+  const chatUnlocked = assistantIdentityReady && (healthChat || (clinicalChat && clinicalAccess.eligible) || Boolean(supportCase?.caseId) || portal === 'platform-admin')
+  const canSend = assistantIdentityReady && (healthChat || (clinicalChat && clinicalCanSubmit) || Boolean(supportCase?.caseId) || portal === 'platform-admin')
+
+  useEffect(() => {
+    if (assistantIdentityReady) return
+    setAssistantIdentityKey(currentAssistantIdentityKey)
+    setSupportCase(null)
+    setInput('')
+    setClinicalAccess({ loading: false, eligible: false, balance: 0, error: '' })
+    const greeting = assistantMode === 'clinical'
+      ? portal === 'doctor'
+        ? 'Advanced Clinical Decision Support is available only to your active, platform-approved doctor account with a verified professional licence. Each completed query costs 0.10 token.'
+        : 'Advanced Clinical AI is available only to a registered patient account with sufficient tokens. Each completed query costs 0.10 token.'
+      : profile.greeting
+    setMessages([{ role: 'assistant', text: greeting, routes: [] }])
+  }, [assistantIdentityReady, currentAssistantIdentityKey, assistantMode, portal, profile.greeting])
 
   useEffect(() => {
     if (!clinicalChat) return undefined
@@ -207,7 +233,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
       })
 
     return () => { active = false }
-  }, [clinicalChat, portal])
+  }, [clinicalChat, portal, currentAssistantIdentityKey])
 
   const copyRequestId = async () => {
     if (!supportCase?.caseId) return
@@ -279,7 +305,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
           portal,
           language: languageLabels[assistantLanguage] || 'English',
           caseId: supportCase?.caseId || '',
-          history: messages.slice(-6).map((item) => ({ role: item.role, text: item.text })),
+          history: (assistantIdentityReady ? messages : []).slice(-6).map((item) => ({ role: item.role, text: item.text })),
           ...(clinicalActor || {}),
         }),
       })
