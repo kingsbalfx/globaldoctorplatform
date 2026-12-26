@@ -86,7 +86,16 @@ function AdvancedHealthOS() {
     setLoading(true)
     setError('')
     try {
-      const response = await apiFetch(`/api/health/passport?patientId=${encodeURIComponent(activePatientId)}`)
+      if (!session.user?.id || !session.user?.session_proof || !['patient', 'doctor'].includes(session.role)) {
+        throw new Error('Sign in as the patient or an authorised doctor before opening Health Passport.')
+      }
+      const response = await apiFetch(`/api/health/passport?patientId=${encodeURIComponent(activePatientId)}`, {
+        headers: {
+          'x-actor-type': session.role,
+          'x-actor-id': session.user.id,
+          'x-session-proof': session.user.session_proof,
+        },
+      })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Unable to load health passport')
       setPassport(data)
@@ -223,6 +232,11 @@ function AdvancedHealthOS() {
   const consentRows = passport?.consents || []
   const consentHistoryRows = passport?.consentHistory || []
   const documentRows = passport?.files || []
+  const appointmentRows = passport?.appointments || []
+  const legacyClinicalNotes = passport?.patientClinicalNotes || []
+  const vitalRows = passport?.vitalParameters || []
+  const vitalRequestRows = passport?.vitalParameterRequests || []
+  const emergencyRows = passport?.emergencyRequests || []
 
   return (
     <main className="mx-auto max-w-7xl px-6 py-10 sm:px-8">
@@ -305,6 +319,40 @@ function AdvancedHealthOS() {
               { label: 'Unit / reference', render: (row) => [row.unit, row.reference_range].filter(Boolean).join(' · ') || '—' },
               { label: 'Flags', render: (row) => row.critical_flag ? 'CRITICAL' : row.abnormal_flag ? 'ABNORMAL' : '—' },
             ]} emptyText="No lab results found." />
+            <PassportTable title="Appointments" rows={appointmentRows} columns={[
+              { label: 'Scheduled', render: (row) => shortDate(row.scheduled_date || row.created_at) },
+              { label: 'Doctor', render: (row) => row.doctor_name || row.doctor_id || '—' },
+              { label: 'Specialty', key: 'doctor_specialty' },
+              { label: 'Type', key: 'consultation_type' },
+              { label: 'Duration', render: (row) => row.duration_minutes ? `${row.duration_minutes} min` : '—' },
+              { label: 'Status', key: 'status' },
+            ]} emptyText="No appointments found." />
+            <PassportTable title="Vital measurements" rows={vitalRows} columns={[
+              { label: 'Measured', render: (row) => shortDate(row.measured_at || row.created_at) },
+              { label: 'Parameter', key: 'parameter_name' },
+              { label: 'Value', key: 'parameter_value' },
+              { label: 'Unit', key: 'unit' },
+              { label: 'Source', key: 'source' },
+            ]} emptyText="No vital measurements recorded." />
+            <PassportTable title="Requested vital measurements" rows={vitalRequestRows} columns={[
+              { label: 'Requested', render: (row) => shortDate(row.requested_at || row.created_at) },
+              { label: 'Parameter', key: 'parameter_name' },
+              { label: 'Instructions', key: 'instructions' },
+              { label: 'Status', key: 'status' },
+              { label: 'Completed', render: (row) => shortDate(row.completed_at) },
+            ]} emptyText="No vital measurements have been requested." />
+            <PassportTable title="Legacy clinical notes" rows={legacyClinicalNotes} columns={[
+              { label: 'Date', render: (row) => shortDate(row.created_at) },
+              { label: 'Diagnosis', key: 'diagnosis' },
+              { label: 'Plan', key: 'plan' },
+              { label: 'Follow-up', key: 'follow_up' },
+              { label: 'Visibility', key: 'visibility' },
+            ]} emptyText="No legacy clinical notes found." />
+            <PassportTable title="Emergency requests" rows={emergencyRows} columns={[
+              { label: 'Date', render: (row) => shortDate(row.created_at) },
+              { label: 'Reason', key: 'reason' },
+              { label: 'Status', key: 'status' },
+            ]} emptyText="No emergency requests found." />
             <PassportTable title="Consultation and visit records" rows={passport?.consultations || []} columns={[
               { label: 'Date', render: (row) => shortDate(row.scheduled_date || row.created_at) },
               { label: 'Visit type', render: (row) => row.consultation_type || row.channel || 'Consultation' },
