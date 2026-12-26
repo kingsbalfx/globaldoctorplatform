@@ -22,11 +22,11 @@ function createResponse() {
   }
 }
 
-async function runHealthAssistant(message, method = 'POST') {
+async function runHealthAssistant(message, method = 'POST', ip = '192.0.2.1') {
   const req = {
     method,
     query: { module: 'health-assistant' },
-    headers: {},
+    headers: { 'x-vercel-forwarded-for': ip },
     body: { message, history: [], language: 'English' },
   }
   const res = createResponse()
@@ -85,6 +85,18 @@ test('historical chest pain is not escalated as a current emergency', async () =
     const res = await runHealthAssistant('I had chest pain five years ago, but I do not have it now')
     assert.equal(res.statusCode, 503)
     assert.notEqual(res.payload.urgent, true)
+  })
+})
+
+test('health assistant throttles repeated requests from one observed IP', async () => {
+  await withOpenAIKeyUnset(async () => {
+    for (let index = 0; index < 12; index += 1) {
+      const res = await runHealthAssistant('Explain what a mild headache can mean', 'POST', '203.0.113.250')
+      assert.equal(res.statusCode, 503)
+    }
+    const limited = await runHealthAssistant('One more health question', 'POST', '203.0.113.250')
+    assert.equal(limited.statusCode, 429)
+    assert.equal(limited.headers['Retry-After'], '60')
   })
 })
 
