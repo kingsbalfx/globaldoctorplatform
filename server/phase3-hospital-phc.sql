@@ -60,6 +60,19 @@ CREATE TABLE IF NOT EXISTS facility_referrals (
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
+-- Add missing Phase 3 columns when an older core-schema referral table already exists.
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS patient_code TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS from_facility_id TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS to_facility_id TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS specialty TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS urgency TEXT DEFAULT 'routine';
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS referred_by_type TEXT DEFAULT 'facility';
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS referred_by_id TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS accepted_by TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending';
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
 CREATE TABLE IF NOT EXISTS pharmacy_dispense_records (
   id TEXT PRIMARY KEY,
   facility_id TEXT,
