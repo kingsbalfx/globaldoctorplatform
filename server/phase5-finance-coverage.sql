@@ -1,5 +1,3 @@
--- DEPRECATED: This file described the earlier Finance/Coverage experiment.
--- The agreed product roadmap defines Phase 5 as AI Upgrade.
--- Run server/phase5-ai-upgrade.sql, or preferably the consolidated
--- server/SUPABASE_PHASE1_TO_PHASE5.sql migration instead.
--- No database changes are made by this deprecated placeholder.
+-- DEPRECATED: Phase 5 is AI Upgrade, not Finance/Coverage.
+-- Run server/phase5-ai-upgrade.sql or the consolidated Phase 1-5 migration.
+-- This file is intentionally a no-op to prevent running the obsolete schema.
