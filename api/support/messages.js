@@ -114,7 +114,7 @@ export default async function handler(req, res) {
       recipient_email: ticket.email,
       is_read: false,
       created_at: new Date().toISOString(),
-    }).catch(() => null)
+    }).then(() => null, () => null)
 
     let emailResult = { sent: false }
     if (shouldEmailUser) {
