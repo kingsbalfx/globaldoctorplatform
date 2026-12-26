@@ -20,8 +20,8 @@ function SupportStaffInbox() {
     setLoading(true)
     setError('')
     try {
-      const query = nextStatus === 'all' ? '' : `?status=${encodeURIComponent(nextStatus)}`
-      const response = await apiFetch(`/api/support/staff-tickets${query}`)
+      const query = nextStatus === 'all' ? '' : `&status=${encodeURIComponent(nextStatus)}`
+      const response = await apiFetch(`/api/support/tickets?module=staff-tickets${query}`)
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Could not load assigned requests.')
       setStaff({ email: data.staffEmail })
@@ -54,7 +54,7 @@ function SupportStaffInbox() {
       const token = params.get('token')
       try {
         if (token) {
-          const response = await apiFetch('/api/support/staff-session', {
+          const response = await apiFetch('/api/support/tickets?module=staff-session', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ token }),
@@ -64,7 +64,7 @@ function SupportStaffInbox() {
           window.history.replaceState({}, '', '/support/staff')
           if (active) setStaff(data.staff || null)
         } else {
-          const response = await apiFetch('/api/support/staff-session')
+          const response = await apiFetch('/api/support/tickets?module=staff-session')
           const data = await response.json().catch(() => ({}))
           if (!response.ok) throw new Error('Open the secure assignment link sent to your work email.')
           if (active) setStaff(data.staff || null)
@@ -121,7 +121,7 @@ function SupportStaffInbox() {
     setError('')
     setNotice('')
     try {
-      const response = await apiFetch('/api/support/staff-tickets', {
+      const response = await apiFetch('/api/support/tickets?module=staff-tickets', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ caseId: selected.id, status: selected.status || 'open', notes }),
