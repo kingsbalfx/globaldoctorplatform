@@ -29,6 +29,16 @@ async function getStaffEmail(supabase, req) {
   return String(data?.staff_email || '').trim().toLowerCase()
 }
 
+async function isPlatformAdminRequest(supabase, req) {
+  const email = String(req.headers['x-admin-email'] || '').trim().toLowerCase()
+  const password = String(req.headers['x-admin-password'] || '').trim()
+  if (!email || !password) return false
+  const { data: admin, error: adminError } = await supabase.from('admins').select('email,password').eq('email', email).maybeSingle()
+  if (adminError || !admin?.password) return false
+  const { data: valid, error } = await supabase.rpc('check_password', { pass: password, hashed: admin.password })
+  return !error && valid === true
+}
+
 function getSmtpSettings() {
   const user = process.env.SMTP_USER || process.env.EMAIL_USER || process.env.MAIL_USER || process.env.GMAIL_USER || ''
   const pass = process.env.SMTP_PASS || process.env.SMTP_PASSWORD || process.env.EMAIL_PASS || process.env.MAIL_PASS || process.env.GMAIL_APP_PASSWORD || ''
@@ -69,6 +79,8 @@ export default async function handler(req, res) {
       const staffEmail = await getStaffEmail(supabase, req)
       if (!staffEmail) return res.status(401).json({ error: 'Support staff login required.' })
       if (String(ticket.assigned_to || '').toLowerCase() !== staffEmail) return res.status(403).json({ error: 'This case is not assigned to your account.' })
+    } else if (!(await isPlatformAdminRequest(supabase, req))) {
+      return res.status(401).json({ error: 'Platform administrator authentication is required.' })
     }
     const { data, error } = await supabase.from('support_messages').select('*').eq('ticket_id', caseId).order('created_at', { ascending: true })
     if (error) return res.status(500).json({ error: error.message })
@@ -92,6 +104,8 @@ export default async function handler(req, res) {
       if (!staffEmail) return res.status(401).json({ error: 'Support staff login required.' })
       if (String(ticket.assigned_to || '').toLowerCase() !== staffEmail) return res.status(403).json({ error: 'This case is not assigned to your account.' })
       senderEmail = staffEmail
+    } else if (!(await isPlatformAdminRequest(supabase, req))) {
+      return res.status(401).json({ error: 'Platform administrator authentication is required.' })
     }
 
     const row = {
