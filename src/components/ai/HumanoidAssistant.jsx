@@ -187,13 +187,9 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     setAssistantIdentityKey(currentAssistantIdentityKey)
     setSupportCase(null)
     setInput('')
+    setAssistantMode(portal === 'patient' ? 'health' : 'support')
     setClinicalAccess({ loading: false, eligible: false, balance: 0, error: '' })
-    const greeting = assistantMode === 'clinical'
-      ? portal === 'doctor'
-        ? 'Advanced Clinical Decision Support is available only to your active, platform-approved doctor account with a verified professional licence. Each completed query costs 0.10 token.'
-        : 'Advanced Clinical AI is available only to a registered patient account with sufficient tokens. Each completed query costs 0.10 token.'
-      : profile.greeting
-    setMessages([{ role: 'assistant', text: greeting, routes: [] }])
+    setMessages([{ role: 'assistant', text: profile.greeting, routes: [] }])
   }, [assistantIdentityReady, currentAssistantIdentityKey, assistantMode, portal, profile.greeting])
 
   useEffect(() => {
