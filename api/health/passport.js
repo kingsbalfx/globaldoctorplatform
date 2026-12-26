@@ -146,6 +146,7 @@ export default async function handler(req, res) {
     ['patient_consents', 'created_at', 80, false, '*'],
     ['gd_consent_history', 'created_at', 80, true, '*'],
     ['patient_care_plans', 'created_at', 50, false, '*'],
+    ['care_plan_tasks', 'created_at', 120, false, '*'],
     ['clinical_soap_notes', 'created_at', 50, false, '*'],
     ['health_passport_events', 'event_at', 100, false, '*'],
     ['clinical_triage_events', 'created_at', 50, false, '*'],
@@ -181,6 +182,7 @@ export default async function handler(req, res) {
   appendItems(timeline, data.patient_consents, 'consent', (item) => `Consent: ${item.consent_type || 'care'}`, (item) => item.consent_given ? 'Consent recorded as given' : 'Consent not given', 'created_at')
   appendItems(timeline, data.gd_consent_history, 'consent_history', (item) => `Consent history: ${item.consent_type || 'care'}`, (item) => item.consent_status || '', 'created_at')
   appendItems(timeline, data.patient_care_plans, 'care_plan', (item) => item.title || item.plan_title || 'Care plan', (item) => item.instructions || item.goals || item.red_flags || '', 'created_at')
+  appendItems(timeline, data.care_plan_tasks, 'care_plan_task', (item) => item.title || item.task_type || 'Care plan task', (item) => item.details || item.status || '', (item) => item.due_at || item.created_at)
   appendItems(timeline, data.clinical_soap_notes, 'clinical_note', (item) => item.diagnosis ? `Clinical note: ${item.diagnosis}` : 'Clinical note saved', (item) => [item.subjective, item.objective, item.assessment, item.plan, item.follow_up].filter(Boolean).join('\n\n'), 'created_at')
   appendItems(timeline, data.clinical_triage_events, 'triage', (item) => item.emergency_recommended ? 'Emergency red-flag triage' : 'Symptom triage', (item) => item.recommended_action || item.symptoms || '', 'created_at')
   appendItems(timeline, data.medication_orders, 'medication_order', (item) => item.diagnosis ? `Medication order: ${item.diagnosis}` : 'Medication order created', (item) => item.status || '', 'created_at')
@@ -237,6 +239,8 @@ export default async function handler(req, res) {
     consents: data.patient_consents || [],
     consentHistory: data.gd_consent_history || [],
     carePlans: data.patient_care_plans || [],
+    carePlanTasks: data.care_plan_tasks || [],
+    passportEvents: data.health_passport_events || [],
     clinicalNotes: data.clinical_soap_notes || [],
     triageEvents: data.clinical_triage_events || [],
     queueEntries: data.facility_queue_entries || [],
