@@ -1328,8 +1328,8 @@ async function getPatientTokenBalance(patientId) {
   const ledgerBalance = ledgerRows.reduce((sum, transaction) => sum + (Number(transaction.amount) || 0), 0)
   const ledgerAvailable = !ledgerResult.error && ledgerRows.length > 0
   const reconciledBalance = ledgerAvailable
-    ? Math.max(0, Math.round(ledgerBalance))
-    : validBalances.length > 0 ? Math.max(0, ...validBalances) : 0
+    ? Math.max(0, Math.round(ledgerBalance * 100) / 100)
+    : validBalances.length > 0 ? Math.max(0, Math.round(Math.max(...validBalances) * 100) / 100) : 0
 
   if (patientResult.data && (!Number.isFinite(walletBalance) || walletBalance !== reconciledBalance)) {
     void upsertPatientTokenBalance(patientId, reconciledBalance)
@@ -1349,7 +1349,7 @@ async function getPatientTokenBalance(patientId) {
 }
 
 async function upsertPatientTokenBalance(patientId, balance) {
-  const normalizedBalance = Math.max(0, Math.round(Number(balance) || 0))
+  const normalizedBalance = Math.max(0, Math.round((Number(balance) || 0) * 100) / 100)
   const row = {
     patient_id: patientId,
     balance: normalizedBalance,
@@ -1426,7 +1426,7 @@ async function hasTokenCreditForPayment(patientId, paymentReference) {
 }
 
 async function ensurePatientTokenLedgerBaseline(patientId, currentBalance) {
-  const balance = Math.max(0, Math.round(Number(currentBalance) || 0))
+  const balance = Math.max(0, Math.round((Number(currentBalance) || 0) * 100) / 100)
   if (!patientId || balance <= 0) return
   const existing = await supabase
     .from('token_transactions')
@@ -1449,7 +1449,7 @@ async function ensurePatientTokenLedgerBaseline(patientId, currentBalance) {
 }
 
 async function deductPatientTokens(patientId, amount, description = '', options = {}) {
-  const tokens = Math.max(0, Math.round(Number(amount) || 0))
+  const tokens = Math.max(0, Math.round((Number(amount) || 0) * 100) / 100)
   const suppliedBalance = Number(options.currentBalance)
   const current = Number.isFinite(suppliedBalance) ? suppliedBalance : await getPatientTokenBalance(patientId)
   if (current < tokens) return false
@@ -1644,7 +1644,15 @@ async function reconcileDoctorEarnings(doctorId) {
   }, 0)
 
   const earnedTokens = await convertNgnToDoctorTokens(doctorNgn)
-  const expectedBalance = Math.max(0, earnedTokens - paidOutTokens)
+  const healthAiUsageResult = await supabase.from('health_ai_token_transactions')
+    .select('amount')
+    .eq('actor_type', 'doctor')
+    .eq('actor_id', resolvedDoctorId)
+    .eq('transaction_type', 'usage')
+  const healthAiUsageTokens = healthAiUsageResult.error
+    ? 0
+    : (healthAiUsageResult.data || []).reduce((sum, item) => sum + Math.max(0, -(Number(item.amount) || 0)), 0)
+  const expectedBalance = Math.max(0, Math.round((earnedTokens - paidOutTokens - healthAiUsageTokens) * 100) / 100)
   const currentBalance = Number(doctor.earnings_tokens) || 0
   const reconciledBalance = Math.max(currentBalance, expectedBalance)
   if (reconciledBalance !== currentBalance) {
