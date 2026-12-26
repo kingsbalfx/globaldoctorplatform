@@ -117,10 +117,14 @@ function SupportDashboard({ adminSession }) {
     setNotice('')
     try {
       if (!adminHeaders) throw new Error('Administrator session is missing. Sign in again.')
+      const normalizedAssignee = String(assignedTo || '').trim().toLowerCase()
+      const statusToSave = normalizedAssignee && normalizedAssignee !== String(selected.assigned_to || '').trim().toLowerCase() && nextStatus === 'new'
+        ? 'assigned'
+        : nextStatus
       const response = await apiFetch('/api/support/tickets', {
         method: 'PATCH',
         headers: adminHeaders,
-        body: JSON.stringify({ caseId: selected.id, status: nextStatus, notes, assignedTo }),
+        body: JSON.stringify({ caseId: selected.id, status: statusToSave, notes, assignedTo: normalizedAssignee }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || 'Could not update request.')
