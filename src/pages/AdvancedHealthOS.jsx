@@ -237,6 +237,21 @@ function AdvancedHealthOS() {
 
       <div className="mt-8 grid gap-6 lg:grid-cols-[0.85fr_1.15fr]">
         <aside className="space-y-6">
+          {passport?.patient && <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
+            <h2 className="font-black text-slate-900">Patient profile</h2>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              {[
+                ['Name', passport.patient.full_name || passport.patient.name],
+                ['Patient ID', passport.patient.id],
+                ['Email', passport.patient.email],
+                ['Phone', passport.patient.phone],
+                ['Gender', passport.patient.gender],
+                ['Date of birth', passport.patient.date_of_birth],
+                ['Patient code', passport.patient.patient_code || passport.patientCode],
+                ['Country', passport.patient.country],
+              ].filter((item) => item[1]).map(([label, value]) => <div key={label} className="rounded-xl bg-slate-50 p-3"><p className="text-[11px] font-bold uppercase text-slate-500">{label}</p><p className="mt-1 break-words text-sm font-semibold text-slate-800">{String(value)}</p></div>)}
+            </div>
+          </div>}
           <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
             <div className="flex items-center justify-between gap-3"><div><h2 className="font-black text-slate-900">Current session</h2><p className="mt-1 text-sm text-slate-500">{session.role ? `${session.role}: ${session.user?.name || session.user?.email || session.user?.id}` : 'No patient or doctor session found.'}</p></div><button type="button" onClick={loadPassport} disabled={!activePatientId || loading} className="rounded-full bg-slate-100 p-3 text-slate-700 hover:bg-slate-200 disabled:opacity-40"><RefreshCw className="h-4 w-4" /></button></div>
             {session.role !== 'patient' && <label className="mt-4 block text-sm font-bold text-slate-700">Patient ID<input value={patientId} onChange={(event) => setPatientId(event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 outline-none focus:border-brand-400" placeholder="patient id" /></label>}
@@ -290,6 +305,21 @@ function AdvancedHealthOS() {
               { label: 'Unit / reference', render: (row) => [row.unit, row.reference_range].filter(Boolean).join(' · ') || '—' },
               { label: 'Flags', render: (row) => row.critical_flag ? 'CRITICAL' : row.abnormal_flag ? 'ABNORMAL' : '—' },
             ]} emptyText="No lab results found." />
+            <PassportTable title="Consultation and visit records" rows={passport?.consultations || []} columns={[
+              { label: 'Date', render: (row) => shortDate(row.scheduled_date || row.created_at) },
+              { label: 'Visit type', render: (row) => row.consultation_type || row.channel || 'Consultation' },
+              { label: 'Doctor', render: (row) => row.doctor_name || row.doctor_id || '—' },
+              { label: 'Status', key: 'status' },
+              { label: 'Notes', render: (row) => row.notes || row.chief_complaint || '—' },
+            ]} emptyText="No consultation records found." />
+            <PassportTable title="Laboratory requests" rows={passport?.labOrders || []} columns={[
+              { label: 'Date', render: (row) => shortDate(row.created_at) },
+              { label: 'Test', key: 'test_name' },
+              { label: 'Specimen', key: 'specimen_type' },
+              { label: 'Facility', key: 'facility_id' },
+              { label: 'Priority', key: 'priority' },
+              { label: 'Status', key: 'status' },
+            ]} emptyText="No laboratory requests found." />
             <PassportTable title="Consultation summaries" rows={visitSummaries} columns={[
               { label: 'Date', render: (row) => shortDate(row.finalized_at || row.created_at) },
               { label: 'Diagnosis', key: 'diagnosis' },
