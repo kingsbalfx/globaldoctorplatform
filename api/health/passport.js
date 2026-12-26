@@ -1,4 +1,47 @@
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { clean, db, jsonError, safeSelect, tryAudit } from '../_healthCore.js'
+
+function verifyActorSessionProof(proof, actorType, actorId) {
+  const secret = String(process.env.JWT_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  if (!secret || !proof) return false
+  const [payload, signature] = String(proof).split('.')
+  if (!payload || !signature) return false
+  const expected = createHmac('sha256', secret).update(payload).digest('base64url')
+  const providedBuffer = Buffer.from(signature)
+  const expectedBuffer = Buffer.from(expected)
+  if (providedBuffer.length !== expectedBuffer.length || !timingSafeEqual(providedBuffer, expectedBuffer)) return false
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    return parsed.purpose === 'actor_session'
+      && parsed.expiresAt > Date.now()
+      && String(parsed.actorType) === String(actorType)
+      && String(parsed.actorId) === String(actorId)
+  } catch {
+    return false
+  }
+}
+
+function sanitizePatient(patient) {
+  if (!patient || typeof patient !== 'object') return patient
+  const {
+    password,
+    portal_pin,
+    pin_hash,
+    session_proof,
+    refresh_token,
+    access_token,
+    ...safe
+  } = patient
+  return safe
+}
+
+async function doctorHasPatientRelationship(supabase, doctorId, patientId) {
+  const relationshipTables = ['consultations_ng', 'appointments', 'prescriptions', 'lab_orders', 'patient_clinical_notes', 'clinical_soap_notes']
+  const results = await Promise.all(relationshipTables.map((table) =>
+    safeSelect(supabase, table, (q) => q.select('id').eq('doctor_id', doctorId).eq('patient_id', patientId).limit(1))
+  ))
+  return results.some((result) => (result.data || []).length > 0)
+}
 
 function normalizeTimelineItem(item) {
   return {
@@ -12,13 +55,13 @@ function normalizeTimelineItem(item) {
   }
 }
 
-async function selectRows(supabase, table, patientId, patientCode, orderColumn = 'created_at', limit = 50, supportsPatientCode = false) {
+async function selectRows(supabase, table, patientId, patientCode, orderColumn = 'created_at', limit = 50, supportsPatientCode = false, selectColumns = '*') {
   const attempts = []
   if (patientId) {
-    attempts.push(safeSelect(supabase, table, (q) => q.select('*').eq('patient_id', patientId).order(orderColumn, { ascending: false }).limit(limit)))
+    attempts.push(safeSelect(supabase, table, (q) => q.select(selectColumns).eq('patient_id', patientId).order(orderColumn, { ascending: false }).limit(limit)))
   }
   if (supportsPatientCode && patientCode && patientCode !== patientId) {
-    attempts.push(safeSelect(supabase, table, (q) => q.select('*').eq('patient_code', patientCode).order(orderColumn, { ascending: false }).limit(limit)))
+    attempts.push(safeSelect(supabase, table, (q) => q.select(selectColumns).eq('patient_code', patientCode).order(orderColumn, { ascending: false }).limit(limit)))
   }
   if (attempts.length === 0) return { data: [], errors: [] }
   const results = await Promise.all(attempts)
@@ -70,34 +113,53 @@ export default async function handler(req, res) {
   const requestedPatientCode = clean(req.query?.patientCode, 160)
   if (!requestedPatientId && !requestedPatientCode) return jsonError(res, 400, 'patientId or patientCode is required.')
 
+  const actorType = clean(req.headers['x-actor-type'], 24)
+  const actorId = clean(req.headers['x-actor-id'], 160)
+  const sessionProof = clean(req.headers['x-session-proof'], 1200)
+  if (!['patient', 'doctor'].includes(actorType) || !actorId || !verifyActorSessionProof(sessionProof, actorType, actorId)) {
+    return jsonError(res, 401, 'A valid patient or doctor session is required to access Health Passport records.')
+  }
+
   const selectedPatient = await selectPatient(supabase, requestedPatientId, requestedPatientCode)
   const patient = selectedPatient.patient
   const patientId = clean(patient?.id, 160) || requestedPatientId
   const patientCode = clean(patient?.patient_code, 160) || requestedPatientCode
-  const patientFilters = [patientId, patientCode].filter(Boolean)
+  if (!patientId) return jsonError(res, 404, 'Patient record not found.')
+
+  if (actorType === 'patient' && actorId !== patientId) {
+    return jsonError(res, 403, 'You can only view your own Health Passport.')
+  }
+  if (actorType === 'doctor' && !(await doctorHasPatientRelationship(supabase, actorId, patientId))) {
+    return jsonError(res, 403, 'This patient is not linked to your clinical records.')
+  }
 
   const tables = [
-    ['consultations_ng', 'created_at', 30, false],
-    ['patient_files', 'created_at', 50, false],
-    ['prescriptions', 'issued_at', 50, false],
-    ['lab_orders', 'created_at', 50, false],
-    ['patient_consents', 'created_at', 80, false],
-    ['gd_consent_history', 'created_at', 80, true],
-    ['patient_care_plans', 'created_at', 50, false],
-    ['clinical_soap_notes', 'created_at', 50, false],
-    ['health_passport_events', 'event_at', 100, false],
-    ['clinical_triage_events', 'created_at', 50, false],
-    ['medication_orders', 'created_at', 50, false],
-    ['lab_results', 'created_at', 50, false],
-    ['consultation_summaries', 'created_at', 50, false],
-    ['facility_queue_entries', 'created_at', 50, true],
-    ['facility_referrals', 'created_at', 50, true],
-    ['pharmacy_dispense_records', 'created_at', 50, true],
-    ['lab_workflow_orders', 'created_at', 50, true],
+    ['appointments', 'scheduled_date', 50, false, '*'],
+    ['consultations_ng', 'created_at', 50, false, '*'],
+    ['patient_files', 'created_at', 50, false, 'id,patient_id,name,file_name,file_type,mime_type,file_size,uploaded_at,created_at'],
+    ['prescriptions', 'issued_at', 50, false, '*'],
+    ['lab_orders', 'created_at', 50, false, '*'],
+    ['patient_clinical_notes', 'created_at', 80, false, '*'],
+    ['vital_parameter_requests', 'created_at', 80, false, '*'],
+    ['vital_parameters', 'measured_at', 100, false, '*'],
+    ['emergency_requests', 'created_at', 50, false, '*'],
+    ['patient_consents', 'created_at', 80, false, '*'],
+    ['gd_consent_history', 'created_at', 80, true, '*'],
+    ['patient_care_plans', 'created_at', 50, false, '*'],
+    ['clinical_soap_notes', 'created_at', 50, false, '*'],
+    ['health_passport_events', 'event_at', 100, false, '*'],
+    ['clinical_triage_events', 'created_at', 50, false, '*'],
+    ['medication_orders', 'created_at', 50, false, '*'],
+    ['lab_results', 'created_at', 50, false, '*'],
+    ['consultation_summaries', 'created_at', 50, false, '*'],
+    ['facility_queue_entries', 'created_at', 50, true, '*'],
+    ['facility_referrals', 'created_at', 50, true, '*'],
+    ['pharmacy_dispense_records', 'created_at', 50, true, '*'],
+    ['lab_workflow_orders', 'created_at', 50, true, '*'],
   ]
 
-  const loaded = await Promise.all(tables.map(async ([table, orderColumn, limit, supportsPatientCode]) => {
-    const result = await selectRows(supabase, table, patientId, patientCode, orderColumn, limit, supportsPatientCode)
+  const loaded = await Promise.all(tables.map(async ([table, orderColumn, limit, supportsPatientCode, selectColumns]) => {
+    const result = await selectRows(supabase, table, patientId, patientCode, orderColumn, limit, supportsPatientCode, selectColumns)
     return [table, result]
   }))
   const data = Object.fromEntries(loaded.map(([table, result]) => [table, result.data]))
@@ -107,7 +169,12 @@ export default async function handler(req, res) {
   ]
 
   const timeline = [...(data.health_passport_events || []).map(normalizeTimelineItem)]
-  appendItems(timeline, data.consultations_ng, 'consultation', (item) => item.consultation_type || item.channel || 'Consultation', (item) => item.status || item.description || item.notes || '', (item) => item.scheduled_date || item.created_at)
+  appendItems(timeline, data.appointments, 'appointment', (item) => item.consultation_type || item.doctor_specialty || 'Appointment', (item) => item.status || item.doctor_name || '', (item) => item.scheduled_date || item.created_at)
+  appendItems(timeline, data.consultations_ng, 'consultation', (item) => item.channel || item.track || 'Consultation', (item) => item.status || '', (item) => item.completed_at || item.created_at)
+  appendItems(timeline, data.patient_clinical_notes, 'clinical_note_legacy', (item) => item.diagnosis ? `Clinical note: ${item.diagnosis}` : 'Clinical note', (item) => [item.diagnosis, item.plan, item.follow_up].filter(Boolean).join('\n\n'), 'created_at')
+  appendItems(timeline, data.vital_parameters, 'vital_parameter', (item) => item.parameter_name || 'Vital parameter', (item) => [item.parameter_value, item.unit].filter(Boolean).join(' '), (item) => item.measured_at || item.created_at)
+  appendItems(timeline, data.vital_parameter_requests, 'vital_request', (item) => item.parameter_name || 'Vital measurement requested', (item) => item.instructions || item.status || '', (item) => item.requested_at || item.created_at)
+  appendItems(timeline, data.emergency_requests, 'emergency_request', 'Emergency request', (item) => item.reason || item.status || '', 'created_at')
   appendItems(timeline, data.patient_files, 'document', (item) => item.file_name || item.name || 'Patient document', (item) => item.file_type || item.mime_type || item.upload_type || '', 'created_at')
   appendItems(timeline, data.prescriptions, 'prescription', 'Prescription issued', (item) => item.medications || item.prescription_text || item.notes || '', (item) => item.issued_at || item.created_at)
   appendItems(timeline, data.lab_orders, 'lab_order', (item) => item.test_name || 'Lab request', (item) => item.status || item.notes || '', 'created_at')
@@ -139,14 +206,31 @@ export default async function handler(req, res) {
     metadata: { timelineCount: sortedTimeline.length },
   })
 
+  const safeFiles = (data.patient_files || []).map((file) => ({
+    id: file.id,
+    patient_id: file.patient_id,
+    name: file.name,
+    file_name: file.file_name || file.name,
+    file_type: file.file_type,
+    mime_type: file.mime_type,
+    file_size: file.file_size,
+    uploaded_at: file.uploaded_at,
+    created_at: file.created_at,
+  }))
+
   return res.json({
-    patient,
+    patient: sanitizePatient(patient),
     patientCode: patientCode || null,
     timeline: sortedTimeline,
+    appointments: data.appointments || [],
     consultations: data.consultations_ng || [],
-    files: data.patient_files || [],
+    files: safeFiles,
     prescriptions: data.prescriptions || [],
     labOrders: [...(data.lab_orders || []), ...(data.lab_workflow_orders || [])],
+    patientClinicalNotes: data.patient_clinical_notes || [],
+    vitalParameters: data.vital_parameters || [],
+    vitalParameterRequests: data.vital_parameter_requests || [],
+    emergencyRequests: data.emergency_requests || [],
     medicationOrders: data.medication_orders || [],
     labResults: data.lab_results || [],
     consultationSummaries: data.consultation_summaries || [],
