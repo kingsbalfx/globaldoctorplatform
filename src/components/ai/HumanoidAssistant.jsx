@@ -10,10 +10,10 @@ const portalProfiles = {
     quickActions: ['How does it work?', 'Find a provider', 'Patient portal', 'Provider portal'],
   },
   patient: {
-    title: 'Patient AI Guide',
-    badge: 'Patient support',
-    greeting: 'Hi 👋 Submit your contact details and request first. After that, I can guide you around booking, files, chat, video, notifications, and support.',
-    quickActions: ['Book a visit', 'Upload files', 'Start video', 'Contact support'],
+    title: 'GlobalDoc Health AI',
+    badge: 'Health guidance',
+    greeting: 'Hello 👋 I am GlobalDoc Health AI. Tell me what symptom or medicine you want to understand. I can explain general health information, help you judge how urgently to seek care, and suggest the type of clinician who may help. I cannot diagnose or prescribe. For a possible emergency, seek emergency care now.',
+    quickActions: ['Describe my symptoms', 'Explain a medicine', 'Do I need a doctor?', 'Which specialist may help?'],
   },
   doctor: {
     title: 'Provider AI Guide',
@@ -133,15 +133,21 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     }
   })
   const [supportCase, setSupportCase] = useState(null)
+  const [assistantMode, setAssistantMode] = useState(portal === 'patient' ? 'health' : 'support')
   const [input, setInput] = useState('')
   const [mode, setMode] = useState('idle')
   const [voiceEnabled, setVoiceEnabled] = useState(false)
   const [assistantLanguage, setAssistantLanguage] = useState('en')
   const [caseCopied, setCaseCopied] = useState(false)
-  const [messages, setMessages] = useState([{ role: 'assistant', text: profile.greeting, routes: [] }])
+  const [messages, setMessages] = useState([{
+    role: 'assistant',
+    text: portal === 'patient' ? 'I am GlobalDoc Health AI. You can ask me about symptoms, general health concerns, medicines, side effects, and which type of clinician may be appropriate. I will ask focused questions when needed and explain when to seek urgent care.' : profile.greeting,
+    routes: [],
+  }])
   const recognitionRef = useRef(null)
-  const visibleMessages = useMemo(() => messages.slice(-6), [messages])
-  const chatUnlocked = Boolean(supportCase?.caseId) || portal === 'platform-admin'
+  const visibleMessages = useMemo(() => messages.slice(-8), [messages])
+  const healthChat = portal === 'patient' && assistantMode === 'health'
+  const chatUnlocked = healthChat || Boolean(supportCase?.caseId) || portal === 'platform-admin'
 
   const copyRequestId = async () => {
     if (!supportCase?.caseId) return
@@ -152,6 +158,21 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     } catch {
       setCaseCopied(false)
     }
+  }
+
+  const switchAssistantMode = (nextMode) => {
+    if (nextMode === assistantMode) return
+    setAssistantMode(nextMode)
+    setInput('')
+    setMessages([{
+      role: 'assistant',
+      text: nextMode === 'health'
+        ? 'I am GlobalDoc Health AI. Describe the symptom or medicine question you have. I will provide general information, explain warning signs, and help you identify the appropriate level of care.'
+        : supportCase?.caseId
+          ? 'Platform support chat is active. Tell me what is not working and I will guide you.'
+          : 'For account, booking, payment, document, or platform support, submit the support request form below first. You can still use Health & medicines without opening a support case.',
+      routes: [],
+    }])
   }
 
   const handleCaseSubmitted = (submittedCase) => {
@@ -176,9 +197,10 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     setMode('thinking')
     setMessages((prev) => [...prev, { role: 'user', text: cleanValue }])
     setInput('')
-    let answer = buildResponse(cleanValue, portal, supportCase)
+    let answer = healthChat ? { text: '', routes: [] } : buildResponse(cleanValue, portal, supportCase)
     try {
-      const response = await fetch('/api/support/tickets?module=assistant', {
+      const moduleName = healthChat ? 'health-assistant' : 'assistant'
+      const response = await fetch('/api/support/tickets?module=' + moduleName, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -191,12 +213,20 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
       })
       const data = await response.json().catch(() => ({}))
       if (response.ok && data.answer) {
-        answer = { text: data.answer, routes: findRoutes(cleanValue + ' ' + data.answer) }
+        const specialistMentioned = /\b(specialist|general practitioner|cardiolog|dermatolog|psychiatr|pediatric|oncolog|orthop|neurolog|urolog|gynaecolog|obstetric|ophthalmolog|doctor|clinician)\b/i.test(data.answer)
+        const routes = healthChat
+          ? (!data.urgent && specialistMentioned ? [{ label: 'Find a specialist', href: '/#search' }] : [])
+          : findRoutes(cleanValue + ' ' + data.answer)
+        answer = { text: data.answer, routes }
       } else if (data.error) {
-        answer = { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
+        answer = healthChat
+          ? { text: 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
+          : { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
       }
     } catch {
-      answer = { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
+      answer = healthChat
+        ? { text: 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
+        : { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
     }
     setMessages((prev) => [...prev, { role: 'assistant', text: answer.text, routes: answer.routes || [] }])
     setMode('idle')
@@ -257,12 +287,24 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     setPanelState('closed')
   }
 
-  const cards = [
-    { icon: MessageCircle, label: 'Request first', body: 'Collects email, request details, and documents before chat.' },
-    { icon: CalendarDays, label: 'Route guide', body: 'Takes users to the right page.' },
-    { icon: Video, label: 'Video help', body: 'Guides users to video areas.' },
-    { icon: ShieldCheck, label: 'Track request', body: 'You can track an existing request anytime.' },
-  ]
+  const cards = healthChat
+    ? [
+      { icon: MessageCircle, label: 'Symptom guidance', body: 'Understand common causes and when symptoms need care.' },
+      { icon: ShieldCheck, label: 'Safety first', body: 'Recognise warning signs and when to seek urgent help.' },
+      { icon: FileText, label: 'Medicine information', body: 'Learn general uses, side effects, and medicine precautions.' },
+      { icon: CalendarDays, label: 'Specialist direction', body: 'Find the type of clinician who may be appropriate.' },
+    ]
+    : [
+      { icon: MessageCircle, label: 'Request first', body: 'Collects email, request details, and documents before chat.' },
+      { icon: CalendarDays, label: 'Route guide', body: 'Takes users to the right page.' },
+      { icon: Video, label: 'Video help', body: 'Guides users to video areas.' },
+      { icon: ShieldCheck, label: 'Track request', body: 'You can track an existing request anytime.' },
+    ]
+  const quickActions = healthChat
+    ? ['I have a symptom', 'What does this medicine do?', 'Could this be urgent?', 'Which specialist should I see?']
+    : portal === 'patient'
+      ? ['Book a visit', 'Upload files', 'Start video', 'Contact support']
+      : profile.quickActions
 
   if (panelState === 'closed') return null
 
@@ -286,7 +328,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
               <div>
                 <p className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-brand-50"><Sparkles className="h-3.5 w-3.5" /> {profile.badge}</p>
                 <h2 className="mt-3 text-xl font-bold">{profile.title}</h2>
-                <p className="mt-2 text-sm leading-6 text-brand-50/90">{chatUnlocked ? 'Chat is active. Your Request ID stays visible below.' : 'Submit a new request, or track an existing request anytime.'}</p>
+                <p className="mt-2 text-sm leading-6 text-brand-50/90">{healthChat ? 'Ask about symptoms, general health concerns, medicines, and care options.' : chatUnlocked ? 'Chat is active. Your Request ID stays visible below.' : 'Submit a new request, or track an existing request anytime.'}</p>
               </div>
               <div className="flex items-center gap-2">
                 <button type="button" onClick={minimizeAssistant} className="flex h-9 items-center gap-1 rounded-full bg-white/10 px-3 text-sm font-semibold text-white hover:bg-white/20" aria-label="Minimize AI assistant" title="Minimize"><Minus className="h-4 w-4" /> Minimize</button>
@@ -302,14 +344,25 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
           </div>
 
           <div className="max-h-[68vh] overflow-y-auto p-5">
-            <div className="grid gap-3 sm:grid-cols-2">
+            {portal === 'patient' && (
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={() => switchAssistantMode('health')} className={`rounded-xl px-3 py-3 text-xs font-bold transition ${healthChat ? 'bg-brand-700 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Health & medicines</button>
+                <button type="button" onClick={() => switchAssistantMode('support')} className={`rounded-xl px-3 py-3 text-xs font-bold transition ${!healthChat ? 'bg-brand-700 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Platform support</button>
+              </div>
+            )}
+            {healthChat && (
+              <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
+                Health information and care navigation only. This AI does not diagnose, prescribe, or replace a clinician. Do not use this chat for emergencies.
+              </div>
+            )}
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
               {cards.map((card) => {
                 const Icon = card.icon
                 return <div key={card.label} className="rounded-2xl border border-slate-200 bg-slate-50 p-3"><Icon className="h-4 w-4 text-brand-700" /><p className="mt-2 text-xs font-bold text-slate-900">{card.label}</p><p className="mt-1 text-xs text-slate-600">{card.body}</p></div>
               })}
             </div>
 
-            {!supportCase?.caseId && (
+            {!supportCase?.caseId && assistantMode === 'support' && (
               <div className="mt-4 rounded-[1.5rem] border border-brand-100 bg-gradient-to-br from-brand-50 via-white to-slate-50 p-4">
                 <p className="text-sm font-bold text-slate-900">Already submitted a request?</p>
                 <p className="mt-1 text-xs leading-5 text-slate-600">You do not need to submit another request. Open the tracker anytime and enter your Request ID or email address.</p>
@@ -317,7 +370,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
               </div>
             )}
 
-            {!chatUnlocked && <div className="mt-4"><SupportIntakeForm onSubmitted={handleCaseSubmitted} /></div>}
+            {!chatUnlocked && assistantMode === 'support' && <div className="mt-4"><SupportIntakeForm onSubmitted={handleCaseSubmitted} /></div>}
 
             {chatUnlocked && supportCase?.caseId && (
               <div className="mt-4 rounded-[1.5rem] border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
@@ -348,7 +401,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
                 </div>
 
                 <div className="mt-4 flex flex-wrap gap-2">
-                  {profile.quickActions.map((action) => <button key={action} type="button" onClick={() => sendMessage(action)} className="rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-brand-300 hover:text-brand-700">{action}</button>)}
+                  {quickActions.map((action) => <button key={action} type="button" onClick={() => sendMessage(action)} className="rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-brand-300 hover:text-brand-700">{action}</button>)}
                 </div>
               </>
             )}
@@ -364,11 +417,11 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
               </div>
               <button type="button" onClick={() => setVoiceEnabled((value) => !value)} disabled={!chatUnlocked} className={`rounded-full px-3 py-2 text-xs font-bold ${voiceEnabled ? 'bg-brand-700 text-white' : 'bg-white text-slate-600'} shadow-sm disabled:opacity-40`} title="Toggle spoken replies">{voiceEnabled ? 'Voice on' : 'Voice off'}</button>
               <button type="button" onClick={mode === 'listening' ? () => recognitionRef.current?.stop?.() : startVoiceInput} disabled={!chatUnlocked} className={`rounded-full p-3 ${mode === 'listening' ? 'bg-red-600 text-white' : 'bg-white text-slate-600'} shadow-sm disabled:opacity-40`} title="Voice input">{mode === 'listening' ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}</button>
-              <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-white px-4 py-2 shadow-sm"><MessageCircle className="h-4 w-4 shrink-0 text-slate-400" /><input disabled={!chatUnlocked} value={input} onChange={(event) => setInput(event.target.value)} placeholder={chatUnlocked ? 'Say hi, ask where to go, or request help...' : 'Submit request first to unlock chat'} className="min-w-0 flex-1 bg-transparent text-sm outline-none disabled:cursor-not-allowed" /></div>
+              <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-white px-4 py-2 shadow-sm"><MessageCircle className="h-4 w-4 shrink-0 text-slate-400" /><input disabled={!chatUnlocked} value={input} onChange={(event) => setInput(event.target.value)} placeholder={chatUnlocked ? (healthChat ? 'Describe your symptom or ask about a medicine...' : 'Ask about bookings, account, files, or support...') : 'Submit a support request to unlock chat'} className="min-w-0 flex-1 bg-transparent text-sm outline-none disabled:cursor-not-allowed" /></div>
               <button type="submit" disabled={!chatUnlocked} className="rounded-full bg-brand-700 p-3 text-white shadow-lg shadow-brand-700/20 hover:bg-brand-600 disabled:bg-slate-300"><Send className="h-4 w-4" /></button>
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-              <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><FileText className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {supportCase?.caseId ? `Active Request ID: ${supportCase.caseId}` : 'Support request is required before chat.'}</p>
+              <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><FileText className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {healthChat ? 'General health guidance only — not a diagnosis or prescription.' : supportCase?.caseId ? `Active Request ID: ${supportCase.caseId}` : 'Support request is required before chat.'}</p>
               <button type="button" onClick={cancelAssistant} className="text-xs font-bold text-red-600 hover:text-red-700">Cancel assistant</button>
             </div>
           </form>
