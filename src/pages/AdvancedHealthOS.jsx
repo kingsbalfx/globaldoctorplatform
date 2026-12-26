@@ -32,6 +32,40 @@ function shortDate(value) {
   try { return new Date(value).toLocaleString() } catch { return String(value) }
 }
 
+function PassportTable({ title, rows = [], columns = [], emptyText = 'No records found.' }) {
+  const records = Array.isArray(rows) ? rows : []
+  return (
+    <section className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
+        <h3 className="font-black text-slate-900">{title}</h3>
+        <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600">{records.length} records</span>
+      </div>
+      {records.length === 0 ? (
+        <p className="p-4 text-sm text-slate-500">{emptyText}</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="min-w-full text-left text-sm">
+            <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+              <tr>{columns.map((column) => <th key={column.label} className="whitespace-nowrap px-4 py-3">{column.label}</th>)}</tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {records.map((record, index) => (
+                <tr key={record.id || index} className="align-top">
+                  {columns.map((column) => (
+                    <td key={column.label} className="max-w-[360px] whitespace-pre-wrap px-4 py-3 text-slate-700">
+                      {column.render ? column.render(record) : (record[column.key] ?? '—')}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )
+}
+
 function AdvancedHealthOS() {
   const session = useMemo(loadSession, [])
   const [patientId, setPatientId] = useState(session.role === 'patient' ? session.user.id : '')
@@ -181,6 +215,14 @@ function AdvancedHealthOS() {
 
   const timeline = passport?.timeline || []
   const carePlans = passport?.carePlans || []
+  const medicineOrders = passport?.medicationOrders || []
+  const prescriptionRows = passport?.prescriptions || []
+  const labRows = passport?.labResults || []
+  const visitSummaries = passport?.consultationSummaries || []
+  const clinicalNotes = passport?.clinicalNotes || []
+  const consentRows = passport?.consents || []
+  const consentHistoryRows = passport?.consentHistory || []
+  const documentRows = [...(passport?.files || []), ...(passport?.healthRecords || [])]
 
   return (
     <main className="mx-auto max-w-7xl px-6 py-10 sm:px-8">
@@ -221,6 +263,86 @@ function AdvancedHealthOS() {
             {passport?.warnings?.length > 0 && <p className="mt-4 rounded-2xl bg-amber-50 p-3 text-xs font-semibold text-amber-700">Some tables are missing or not migrated yet: {passport.warnings.join(' | ')}</p>}
             <div className="mt-5 space-y-3">{timeline.length === 0 && <p className="rounded-2xl bg-slate-50 p-4 text-sm text-slate-500">No passport events yet. Add consent, triage, a care plan, or complete a consultation.</p>}{timeline.map((event) => <div key={`${event.type}-${event.id}`} className="rounded-2xl border border-slate-200 bg-slate-50 p-4"><p className="text-xs font-black uppercase tracking-[0.14em] text-brand-700">{event.type}</p><p className="mt-1 font-bold text-slate-900">{event.title}</p><p className="mt-1 text-sm leading-6 text-slate-600">{event.summary || 'No summary.'}</p><p className="mt-2 text-xs text-slate-400">{shortDate(event.at)}</p></div>)}</div>
           </div>
+
+
+          <section className="space-y-5">
+            <div>
+              <h2 className="text-2xl font-black text-slate-900">Health Passport record tables</h2>
+              <p className="mt-1 text-sm leading-6 text-slate-500">Structured records behind the timeline. Each table can scroll horizontally on smaller screens.</p>
+            </div>
+            <PassportTable title="Medication orders" rows={medicineOrders} columns={[
+              { label: 'Created', render: (row) => shortDate(row.created_at) },
+              { label: 'Diagnosis', key: 'diagnosis' },
+              { label: 'Items', render: (row) => (row.items || []).map((item) => [item.medicine_name, item.dose, item.route, item.frequency, item.duration].filter(Boolean).join(' · ')).join('\n') || 'Order items not returned' },
+              { label: 'Status', key: 'status' },
+            ]} emptyText="No structured medication orders have been recorded." />
+            <PassportTable title="Legacy prescriptions" rows={prescriptionRows} columns={[
+              { label: 'Issued', render: (row) => shortDate(row.issued_at || row.created_at) },
+              { label: 'Doctor', key: 'doctor_name' },
+              { label: 'Medication', render: (row) => row.medications || row.prescription_text || '—' },
+              { label: 'Notes', key: 'notes' },
+              { label: 'Status', key: 'status' },
+            ]} emptyText="No legacy prescriptions found." />
+            <PassportTable title="Lab results" rows={labRows} columns={[
+              { label: 'Date', render: (row) => shortDate(row.created_at) },
+              { label: 'Test', key: 'test_name' },
+              { label: 'Result', render: (row) => row.result_text || row.result_value || '—' },
+              { label: 'Unit / reference', render: (row) => [row.unit, row.reference_range].filter(Boolean).join(' · ') || '—' },
+              { label: 'Flags', render: (row) => row.critical_flag ? 'CRITICAL' : row.abnormal_flag ? 'ABNORMAL' : '—' },
+            ]} emptyText="No lab results found." />
+            <PassportTable title="Consultation summaries" rows={visitSummaries} columns={[
+              { label: 'Date', render: (row) => shortDate(row.finalized_at || row.created_at) },
+              { label: 'Diagnosis', key: 'diagnosis' },
+              { label: 'Patient summary', key: 'patient_friendly_summary' },
+              { label: 'Follow-up', key: 'follow_up_plan' },
+              { label: 'Status', key: 'status' },
+            ]} emptyText="No consultation summaries found." />
+            <PassportTable title="Clinical SOAP notes" rows={clinicalNotes} columns={[
+              { label: 'Date', render: (row) => shortDate(row.created_at) },
+              { label: 'Diagnosis', key: 'diagnosis' },
+              { label: 'Subjective', key: 'subjective' },
+              { label: 'Objective', key: 'objective' },
+              { label: 'Assessment', key: 'assessment' },
+              { label: 'Plan / follow-up', render: (row) => [row.plan, row.follow_up].filter(Boolean).join('\n\n') || '—' },
+            ]} emptyText="No clinical notes found." />
+            <PassportTable title="Consent records" rows={consentRows} columns={[
+              { label: 'Date', render: (row) => shortDate(row.created_at) },
+              { label: 'Consent type', key: 'consent_type' },
+              { label: 'Given', render: (row) => row.consent_given ? 'Yes' : 'No' },
+              { label: 'Version', key: 'consent_version' },
+              { label: 'Source', key: 'source' },
+            ]} emptyText="No consent records found." />
+            <PassportTable title="Consent history" rows={consentHistoryRows} columns={[
+              { label: 'Date', render: (row) => shortDate(row.created_at) },
+              { label: 'Consent type', key: 'consent_type' },
+              { label: 'Status', key: 'consent_status' },
+              { label: 'Version', key: 'version' },
+              { label: 'Notes', key: 'notes' },
+            ]} emptyText="No consent history events found." />
+            <PassportTable title="Patient documents and health records" rows={documentRows} columns={[
+              { label: 'Date', render: (row) => shortDate(row.created_at || row.uploaded_at) },
+              { label: 'Document', render: (row) => row.file_name || row.name || row.record_type || 'Document' },
+              { label: 'Type', render: (row) => row.file_type || row.mime_type || row.record_type || '—' },
+              { label: 'Notes / result', render: (row) => row.notes || row.test_result || '—' },
+            ]} emptyText="No patient files or health records found." />
+            <PassportTable title="Emergency triage events" rows={passport?.triageEvents || []} columns={[
+              { label: 'Date', render: (row) => shortDate(row.created_at) },
+              { label: 'Symptoms', key: 'symptoms' },
+              { label: 'Red flags', render: (row) => Array.isArray(row.red_flags) ? row.red_flags.map((flag) => flag.label || flag.key).join(', ') : '—' },
+              { label: 'Recommended action', key: 'recommended_action' },
+            ]} emptyText="No triage events found." />
+            <PassportTable title="Facility activity" rows={[
+              ...(passport?.queueEntries || []).map((row) => ({ ...row, _kind: 'Queue' })),
+              ...(passport?.referrals || []).map((row) => ({ ...row, _kind: 'Referral' })),
+              ...(passport?.pharmacyRecords || []).map((row) => ({ ...row, _kind: 'Pharmacy' })),
+            ].sort((a, b) => new Date(b.created_at || b.dispensed_at || 0) - new Date(a.created_at || a.dispensed_at || 0))} columns={[
+              { label: 'Type', key: '_kind' },
+              { label: 'Date', render: (row) => shortDate(row.created_at || row.dispensed_at) },
+              { label: 'Details', render: (row) => row.reason || row.medicine_name || row.specialty || row.queue_type || '—' },
+              { label: 'Status', key: 'status' },
+              { label: 'Urgency', key: 'urgency' },
+            ]} emptyText="No PHC queue, referral, or pharmacy activity found." />
+          </section>
 
           <div className="grid gap-6 lg:grid-cols-2">
             <form onSubmit={submitCarePlan} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50"><div className="flex items-start gap-3"><ClipboardCheck className="h-5 w-5 text-emerald-700" /><div><h2 className="font-black text-slate-900">Care plan builder</h2><p className="text-sm text-slate-500">Create follow-up instructions after a consultation.</p></div></div><input value={carePlan.title} onChange={(event) => setCarePlan((current) => ({ ...current, title: event.target.value }))} className="mt-4 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Plan title" /><input value={carePlan.diagnosis} onChange={(event) => setCarePlan((current) => ({ ...current, diagnosis: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Diagnosis / issue" /><textarea value={carePlan.goals} onChange={(event) => setCarePlan((current) => ({ ...current, goals: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Goals" /><textarea value={carePlan.instructions} onChange={(event) => setCarePlan((current) => ({ ...current, instructions: event.target.value }))} rows={3} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Instructions" /><textarea value={carePlan.redFlags} onChange={(event) => setCarePlan((current) => ({ ...current, redFlags: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Danger signs" /><input type="datetime-local" value={carePlan.followUpDate} onChange={(event) => setCarePlan((current) => ({ ...current, followUpDate: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" /><button type="submit" disabled={!activePatientId || loading} className="mt-4 w-full rounded-2xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-600 disabled:bg-slate-300">Save care plan</button></form>
