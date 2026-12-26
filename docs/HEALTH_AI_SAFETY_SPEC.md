@@ -12,6 +12,19 @@ The intended patient experience is:
 5. It gives a cautious care-urgency recommendation and warning signs.
 6. Where appropriate, it suggests a type of clinician and routes the patient to the provider directory.
 
+## Access tiers and token billing
+
+- General Health & Medicines mode is separate from paid Advanced Clinical AI.
+- Advanced Clinical AI requires a server-verified session for a registered patient or registered doctor.
+- Patient queries cost 0.10 token, deducted from the patient token wallet.
+- Doctor queries cost 0.10 token, deducted from accumulated doctor earnings.
+- Doctor access additionally requires an active, platform-approved doctor record with both verification flags true, a recorded professional licence number, and a current (non-expired) licence.
+- The server charges only after a non-empty AI answer has been generated and before the answer is returned. Authentication errors, model errors/timeouts, insufficient balances, or missing billing migration do not incur a charge.
+- Fractional balances and usage transactions are stored to two decimal places. The database billing function locks the patient or doctor balance row and is executable only by the server service role.
+- The current patient AI does not provide prescriptions. The doctor mode may provide unsigned draft wording only. The treating doctor remains responsible for every diagnosis, medicine selection, dose, signature, and order.
+
+This is a usage-metering design, not evidence of clinical accuracy or medical-device validation.
+
 ## Allowed capabilities
 
 - Explain common health terms and general symptom information.
@@ -53,9 +66,9 @@ For unclear, new, or multiple symptoms, prefer a General Practitioner as the fir
 
 ## Medicines and drug information
 
-The current AI can provide general educational information only. A production medication-safety feature requires a maintained and appropriately licensed medicines reference containing product identity, ingredient, strength, formulation, approved indications, contraindications, dose references, paediatric and pregnancy cautions, renal/hepatic adjustments, adverse effects, and drug-drug interactions.
+The patient-facing assistant can provide general educational information only. The paid doctor-facing Advanced Clinical AI may prepare an unsigned draft for independent clinician review, but no prescription is issued, signed, stored, or sent. A production prescribing-support feature requires a maintained and appropriately licensed medicines reference containing product identity, ingredient, strength, formulation, approved indications, contraindications, dose references, paediatric and pregnancy cautions, renal/hepatic adjustments, adverse effects, and drug-drug interactions.
 
-Patient-specific medication decisions must be routed to a licensed pharmacist or prescriber. Suspected overdose, poisoning, anaphylaxis, or a serious adverse reaction requires emergency help.
+Patient-specific medication decisions must be routed to a licensed pharmacist or prescriber. Doctor-generated drafts must not be treated as approved medication orders. Suspected overdose, poisoning, anaphylaxis, or a serious adverse reaction requires emergency help.
 
 ## Privacy and patient safety
 
