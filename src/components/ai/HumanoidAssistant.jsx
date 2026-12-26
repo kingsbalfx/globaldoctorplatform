@@ -178,7 +178,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     setInput('')
     let answer = buildResponse(cleanValue, portal, supportCase)
     try {
-      const response = await fetch('/api/support/assistant', {
+      const response = await fetch('/api/support/tickets?module=assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
