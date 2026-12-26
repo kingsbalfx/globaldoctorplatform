@@ -318,9 +318,136 @@ async function handleSupportAssistant(req, res) {
   }
 }
 
+
+const HEALTH_AI_MODEL = process.env.OPENAI_HEALTH_MODEL || process.env.OPENAI_SUPPORT_MODEL || 'gpt-6.3-astra'
+
+const HEALTH_EMERGENCY_PATTERNS = [
+  /\b(chest pain|crushing chest pain|chest pressure|pain spreading to (?:the )?(?:arm|jaw|back))\b/i,
+  /\b(severe shortness of breath|difficulty breathing|trouble breathing|struggling to breathe|cannot breathe|can't breathe|not breathing)\b/i,
+  /\b(stroke|face droop(?:ing)?|slurred speech|sudden (?:one[- ]sided )?weakness|sudden vision loss)\b/i,
+  /\b(unconscious|unresponsive|not waking|seizure|convulsion)\b/i,
+  /\b(severe bleeding|bleeding heavily|bleeding that will not stop|vomiting blood|coughing blood)\b/i,
+  /\b(anaphylaxis|throat (?:is )?closing|swollen tongue|tongue swelling|severe allergic reaction)\b/i,
+  /\b(overdose|poisoning|poisoned|took too many (?:pills|tablets|medicines)|took an unknown amount)\b/i,
+  /\b(want to die|kill myself|hurt myself|harm myself|suicidal intent|about to self[- ]harm)\b/i,
+  /\b(severe burn|major trauma|serious accident)\b/i,
+]
+
+function hasCurrentHealthEmergencySignal(message) {
+  const text = String(message || '')
+  const hasCurrentContext = /\b(i|i'm|my|we|he|she|they|my child|my baby|my father|my mother|my friend|the patient|currently|right now|just happened)\b/i.test(text)
+  if (!hasCurrentContext) return false
+
+  return HEALTH_EMERGENCY_PATTERNS.some((pattern) => {
+    const match = pattern.exec(text)
+    if (!match) return false
+    const prefix = text.slice(Math.max(0, match.index - 36), match.index)
+    const isNegated = /\b(?:no|not|never|denies|denied|without|don't have|do not have|doesn't have|does not have|isn't experiencing|is not experiencing)\s+(?:any\s+)?$/i.test(prefix)
+    return !isNegated
+  })
+}
+
+async function handleHealthAssistant(req, res) {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST')
+    return res.status(405).json({ error: 'Method not allowed.' })
+  }
+
+  const body = req.body || {}
+  const message = supportAiText(body.message, 4000)
+  if (!message) return res.status(400).json({ error: 'A health question is required.' })
+
+  if (/\b(want to die|kill myself|hurt myself|harm myself|suicidal intent|about to self[- ]harm)\b/i.test(message)) {
+    return res.json({
+      configured: true,
+      urgent: true,
+      answer: 'I am sorry you are facing this. Your immediate safety matters more than this chat. If you may hurt yourself now, move away from anything you could use, go to a trusted person and tell them clearly that you may not be safe alone, and contact local emergency services or go to the nearest emergency department now. If you can, tell me whether you are in immediate danger right now.',
+    })
+  }
+
+  if (hasCurrentHealthEmergencySignal(message)) {
+    return res.json({
+      configured: true,
+      urgent: true,
+      answer: 'This may be an emergency. If this is happening now, contact local emergency services or go to the nearest emergency department immediately. Do not wait for this chat or a routine appointment. Do not drive yourself if you feel faint, breathless, or severely unwell; ask someone nearby to help. I cannot assess this safely online. If you mentioned the symptom only as a general question or it is not happening now, tell me that so I can respond appropriately.',
+    })
+  }
+
+  const apiKey = String(process.env.OPENAI_API_KEY || '').trim()
+  if (!apiKey) {
+    return res.status(503).json({
+      configured: false,
+      error: 'The health assistant is temporarily unavailable because its server configuration is incomplete. Please contact a licensed clinician or pharmacist for personal medical advice.',
+    })
+  }
+
+  const history = supportAiHistory(body.history)
+  const language = supportAiText(body.language, 40) || 'English'
+  const input = [
+    ...history,
+    {
+      role: 'user',
+      content: [
+        'Patient-facing health information and care-navigation conversation.',
+        'Preferred language: ' + language,
+        'Current patient question: ' + message,
+      ].join('\n'),
+    },
+  ]
+
+  const instructions = [
+    'IDENTITY AND SCOPE: You are GlobalDoc Health AI, the patient-facing health information, basic symptom guidance, medicine-safety education, and care-navigation assistant inside GlobalDoctorConnect. You are an AI assistant, not a doctor, nurse, pharmacist, emergency service, or substitute for an in-person clinical assessment. Never claim to be a human clinician or to have examined the patient.',
+    'COMMUNICATION: Be highly professional, calm, kind, respectful, non-judgmental, and clear. Use plain language and short sections. Respond in the requested language when you can do so accurately. Do not overwhelm a worried patient. Never shame, alarm unnecessarily, or promise a diagnosis or cure.',
+    'EMERGENCY FIRST: Screen every message for immediate danger before giving routine advice. Treat severe breathing difficulty, current chest pressure or severe chest pain, stroke signs, unconsciousness, seizure, uncontrolled major bleeding, severe allergic reaction or throat/tongue swelling, poisoning or overdose, serious injury, and imminent self-harm as emergencies. Clearly tell the patient to contact local emergency services or attend the nearest emergency department now. Do not tell them to book a routine appointment, wait for symptoms to pass, or continue chatting instead. Do not invent an emergency telephone number.',
+    'SYMPTOM GUIDANCE: You may explain common possible causes and general health information, but never present a possibility as a confirmed diagnosis. If essential information is missing, ask no more than two focused questions at a time. Ask only what is relevant: age or age range, when symptoms began, severity, important associated symptoms, pregnancy/postpartum status when relevant, known allergies, major conditions, and current medicines. Do not ask for names, full addresses, account IDs, or unrelated personal details.',
+    'TRIAGE: Give a clear, cautious urgency level when enough information exists: emergency now; urgent same-day assessment; prompt routine clinician appointment; or reasonable short-term self-care with safety-net advice. Explain the reason briefly. When the information is insufficient, say so and ask a focused question rather than guessing. Give clear warning signs that mean the patient should seek urgent help.',
+    'SELF-CARE: Offer only low-risk, general measures when appropriate, such as rest, fluids, or avoiding a known trigger. Do not recommend delaying care when symptoms are worsening, severe, persistent, or concerning. Tailor advice cautiously for children, older adults, pregnancy, breastfeeding, and people with chronic disease.',
+    'SPECIALIST NAVIGATION: Recommend a TYPE of clinician only when the reported problem reasonably supports it, explain why and how soon review is appropriate, and make clear this is care navigation rather than a diagnosis. Prefer a General Practitioner for unclear, new, or multiple symptoms and for initial assessment. The current platform directory includes General Practitioner, Cardiology, Dermatology, Psychiatry, Pediatrics, Oncology, Orthopedics, Neurology, Urology, Obstetrics & Gynecology/Gynaecologist, and Ophthalmology. Do not claim a particular doctor is available, online, qualified, or booked unless the platform has verified that fact. If the right specialty is not in this directory, say so and recommend starting with a General Practitioner or an appropriate local health facility. Emergency symptoms go to emergency care, not a routine specialist booking.',
+    'MEDICINES AND DRUGS: Provide educational information about a medicine the patient names: its general purpose, broad class, common side effects, important precautions, serious warning reactions, and interactions only when you are confident the information is reliable. Do not prescribe, select a drug for an undiagnosed complaint, recommend starting/stopping/changing a prescribed medicine, calculate or provide an individualized dose, route, frequency, duration, or taper, or recommend antibiotics, injections, steroids, or controlled medicines. Never improvise a drug interaction or claim that a combination is safe. For a dosing question, explain that safe dosing depends on the exact product and the person; direct the patient to the product leaflet and a licensed pharmacist or prescriber. For children, pregnancy, breastfeeding, older/frail patients, kidney or liver disease, drug allergies, anticoagulants, insulin, multiple medicines, or other complex circumstances, direct them to a clinician or pharmacist before taking or changing a medicine. Suspected overdose, poisoning, severe allergy, or serious adverse reaction requires emergency help immediately.',
+    'TEST RESULTS: Explain terms and reference ranges in general language if supplied, but do not diagnose from a result alone. Consider age, symptoms, units, laboratory reference range, and clinical context. Identify critical flags as needing prompt direct clinician review; do not reassure a patient that a potentially critical result is harmless.',
+    'UNCERTAINTY AND HONESTY: If you are uncertain, say so plainly. Do not invent clinical facts, guideline recommendations, drug interactions, local service availability, prices, or provider details. Do not imply that this assistant has access to a complete medical record, live drug database, or verified clinical guidelines.',
+    'RESPONSE SHAPE: When useful, structure the reply as: What this may mean; How urgent it is; What to do now; Which clinician/specialist may help; Warning signs. For a simple medicine question, explain the medicine and its main safety limits. If a focused follow-up is needed, ask it at the end.',
+    'PRIVACY: Do not request identifying information. Use only the health details the patient chooses to share in the current conversation. Do not say that you have saved or stored their medical details.',
+  ].join('\n')
+
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 22000)
+  try {
+    const response = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: HEALTH_AI_MODEL,
+        instructions,
+        input,
+        max_output_tokens: 760,
+        store: false,
+      }),
+      signal: controller.signal,
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      const messageText = payload?.error?.message || 'The health assistant could not generate a response.'
+      return res.status(response.status === 429 ? 503 : 502).json({ error: messageText, configured: true })
+    }
+    const answer = supportAiOutputText(payload)
+    if (!answer) return res.status(502).json({ error: 'The health assistant returned an empty response.' })
+    return res.json({ configured: true, answer, model: HEALTH_AI_MODEL, mode: 'health' })
+  } catch (error) {
+    return res.status(503).json({
+      error: error.name === 'AbortError'
+        ? 'The health assistant timed out. Please contact a licensed clinician or pharmacist for personal medical advice.'
+        : 'The health assistant is temporarily unavailable. Please contact a licensed clinician or pharmacist for personal medical advice.',
+    })
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 export default async function handler(req, res) {
   const module = String(req.query?.module || '')
   if (module === 'assistant') return handleSupportAssistant(req, res)
+  if (module === 'health-assistant') return handleHealthAssistant(req, res)
   const supabase = getSupabaseClient()
   if (!supabase) return res.status(500).json({ error: 'Supabase is not configured.' })
 
