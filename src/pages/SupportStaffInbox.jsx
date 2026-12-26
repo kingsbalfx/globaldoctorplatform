@@ -138,7 +138,7 @@ function SupportStaffInbox() {
   }
 
   const logout = async () => {
-    await apiFetch('/api/support/staff-session', { method: 'DELETE' }).catch(() => null)
+    await apiFetch('/api/support/tickets?module=staff-session', { method: 'DELETE' }).catch(() => null)
     setStaff(null)
     setTickets([])
     setSelectedId('')
