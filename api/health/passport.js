@@ -12,12 +12,12 @@ function normalizeTimelineItem(item) {
   }
 }
 
-async function selectRows(supabase, table, patientId, patientCode, orderColumn = 'created_at', limit = 50) {
+async function selectRows(supabase, table, patientId, patientCode, orderColumn = 'created_at', limit = 50, supportsPatientCode = false) {
   const attempts = []
   if (patientId) {
     attempts.push(safeSelect(supabase, table, (q) => q.select('*').eq('patient_id', patientId).order(orderColumn, { ascending: false }).limit(limit)))
   }
-  if (patientCode && patientCode !== patientId) {
+  if (supportsPatientCode && patientCode && patientCode !== patientId) {
     attempts.push(safeSelect(supabase, table, (q) => q.select('*').eq('patient_code', patientCode).order(orderColumn, { ascending: false }).limit(limit)))
   }
   if (attempts.length === 0) return { data: [], errors: [] }
@@ -77,28 +77,28 @@ export default async function handler(req, res) {
   const patientFilters = [patientId, patientCode].filter(Boolean)
 
   const tables = [
-    ['consultations', 'created_at', 30],
-    ['patient_files', 'created_at', 50],
-    ['health_records', 'created_at', 50],
-    ['prescriptions', 'issued_at', 50],
-    ['lab_orders', 'created_at', 50],
-    ['patient_consents', 'created_at', 80],
-    ['gd_consent_history', 'created_at', 80],
-    ['patient_care_plans', 'created_at', 50],
-    ['clinical_soap_notes', 'created_at', 50],
-    ['health_passport_events', 'event_at', 100],
-    ['clinical_triage_events', 'created_at', 50],
-    ['medication_orders', 'created_at', 50],
-    ['lab_results', 'created_at', 50],
-    ['consultation_summaries', 'created_at', 50],
-    ['facility_queue_entries', 'created_at', 50],
-    ['facility_referrals', 'created_at', 50],
-    ['pharmacy_dispense_records', 'created_at', 50],
-    ['lab_workflow_orders', 'created_at', 50],
+    ['consultations', 'created_at', 30, false],
+    ['patient_files', 'created_at', 50, false],
+    ['health_records', 'created_at', 50, false],
+    ['prescriptions', 'issued_at', 50, false],
+    ['lab_orders', 'created_at', 50, false],
+    ['patient_consents', 'created_at', 80, false],
+    ['gd_consent_history', 'created_at', 80, true],
+    ['patient_care_plans', 'created_at', 50, false],
+    ['clinical_soap_notes', 'created_at', 50, false],
+    ['health_passport_events', 'event_at', 100, false],
+    ['clinical_triage_events', 'created_at', 50, false],
+    ['medication_orders', 'created_at', 50, false],
+    ['lab_results', 'created_at', 50, false],
+    ['consultation_summaries', 'created_at', 50, false],
+    ['facility_queue_entries', 'created_at', 50, true],
+    ['facility_referrals', 'created_at', 50, true],
+    ['pharmacy_dispense_records', 'created_at', 50, true],
+    ['lab_workflow_orders', 'created_at', 50, true],
   ]
 
-  const loaded = await Promise.all(tables.map(async ([table, orderColumn, limit]) => {
-    const result = await selectRows(supabase, table, patientId, patientCode, orderColumn, limit)
+  const loaded = await Promise.all(tables.map(async ([table, orderColumn, limit, supportsPatientCode]) => {
+    const result = await selectRows(supabase, table, patientId, patientCode, orderColumn, limit, supportsPatientCode)
     return [table, result]
   }))
   const data = Object.fromEntries(loaded.map(([table, result]) => [table, result.data]))
