@@ -362,7 +362,7 @@ function AdvancedHealthOS() {
             ]} emptyText="No consultation records found." />
             <PassportTable title="Laboratory requests" rows={passport?.labOrders || []} columns={[
               { label: 'Date', render: (row) => shortDate(row.created_at) },
-              { label: 'Test', key: 'test_name' },
+              { label: 'Test', render: (row) => row.test_name || (Array.isArray(row.tests) ? row.tests.map((item) => item.name || item.test_name || String(item)).join(', ') : '—') },
               { label: 'Specimen', key: 'specimen_type' },
               { label: 'Facility', key: 'facility_id' },
               { label: 'Priority', key: 'priority' },
