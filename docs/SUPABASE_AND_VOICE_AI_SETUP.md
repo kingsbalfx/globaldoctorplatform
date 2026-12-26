@@ -10,7 +10,13 @@ First run `SUPABASE_FULL_REPAIR_SCHEMA.sql` from the repository root only if thi
 
 Run it after the existing core platform schema at the repository root: `SUPABASE_FULL_REPAIR_SCHEMA.sql` (patients, doctors, facilities, appointments, and other main platform tables). It creates the Phase 1–5 feature tables, the legacy prescription compatibility table, support tickets/files/messages/notifications, secure staff access-token/session tables, and Phase 5 AI summary tables.
 
-The migration is idempotent for the included feature tables. It does not delete patient records and does not create or enable Row Level Security policies. Production RLS policies and role-based grants must be reviewed separately before real patient data is enabled.
+For the paid Advanced Clinical AI feature, run this additional migration after the core schema and Phase 1–5 migration:
+
+`server/HEALTH_AI_REGISTERED_TOKENS.sql`
+
+This migration changes patient token balances and patient token-ledger amounts to two-decimal numeric precision while preserving existing whole-token balances. It creates a private AI usage ledger and a server-only atomic billing function. It is additive and does not delete patient or doctor balances. Advanced Clinical AI will refuse to generate a response until this billing migration and its database function are available.
+
+The Phase 1–5 migration does not delete patient records and does not create or enable general production Row Level Security policies. The new Health AI usage ledger has RLS enabled and direct access revoked from `anon` and `authenticated`; its billing function is executable by `service_role` only. Review all other production RLS policies and role grants separately before real patient data is enabled.
 
 ## 2. Required Vercel environment variables
 
@@ -79,9 +85,21 @@ Assignment email will not be delivered unless SMTP is configured and the Supabas
 
 Browser speech recognition and speech synthesis are not available in every browser, operating system, or language pack. A text input path remains available. This is browser-native speech input/output, not a real-time two-way audio session with a dedicated voice model.
 
+### Paid Advanced Clinical AI access and token billing
+
+- The ordinary **Health & medicines** mode remains a general health-information and care-navigation feature. It is not the paid diagnostic/clinical-decision-support mode.
+- **Advanced Clinical AI** is a separate feature for registered patient accounts and registered doctor accounts.
+- Patient access is authenticated with the server-issued patient session proof. A patient query costs **0.10 token**, deducted from the patient's fractional token wallet.
+- Doctor access requires an active doctor profile approved by the platform, with `verified = true`, `license_verified = true`, a recorded licence number, and no expired licence. A doctor query costs **0.10 token**, deducted from accumulated doctor earnings tokens.
+- Each successfully generated and released Advanced Clinical AI response costs exactly 0.10 token. Authentication failures, ineligible accounts, insufficient balances, missing billing migration, model failures, timeouts, and empty responses do not result in a deduction.
+- The deduction is performed after a valid model response is generated and before the response is returned to the browser. PostgreSQL row locks protect the balance update from concurrent overspending.
+- Advanced Clinical AI balance and usage transactions are handled on the server. Do not accept an actor ID, balance, or requested price as proof of identity or as billing authority from the browser.
+- Run `server/HEALTH_AI_REGISTERED_TOKENS.sql` before enabling this feature. If the migration has not been run, the API fails closed before sending the clinical prompt to the model.
+- The patient and doctor interfaces show the current token balance and the 0.10 token query cost.
+
 ### Clinical, medication, and privacy limits
 
-This release is a patient-facing health-information and care-navigation foundation. It is **not** a clinically validated diagnostic system, prescribing system, emergency service, live drug-interaction checker, or substitute for a licensed clinician or pharmacist. It does not currently retrieve from a verified, continuously updated clinical guideline or drug-monograph database. The AI prompt alone cannot make medical answers complete or clinically authoritative.
+This release includes a paid, registered-account clinical decision-support mode for patients and approved doctors. It is **not** a clinically validated medical-grade diagnostic system or autonomous prescribing system, emergency service, or live drug-interaction checker. The doctor interface may draft prescription wording for clinician review, but it does not issue, sign, save, or transmit a prescription. It does not currently retrieve from a verified, continuously updated clinical guideline, formulary, or drug-monograph database. The AI prompt alone cannot make medical answers complete or clinically authoritative.
 
 The health API sends recent chat turns as conversation context and sets `store: false` in its OpenAI Responses API request. This route does not write the chat transcript to Supabase. A basic 12-requests-per-minute throttle is applied per observed IP within each warm serverless process. It is best-effort only: serverless instances do not share this in-memory counter, and forwarded IP headers must be verified at the hosting edge. Add a durable distributed rate limiter, abuse monitoring, and an explicit service budget before public production use. This does not replace a full privacy notice, vendor data-processing review, access-control assessment, or retention policy.
 
