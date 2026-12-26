@@ -98,12 +98,17 @@ function buildResponse(input, portal, supportCase) {
   return { text: `Tell me where you want to go, or choose a direction below.${caseNote}`, routes: [{ label: 'Patient Portal', href: '/patient' }, { label: 'Track Request', href: '/request-tracker' }, { label: 'Contact Support', href: '/contact' }] }
 }
 
-function speak(text) {
+function speak(text, language = 'en') {
   if (typeof window === 'undefined' || !window.speechSynthesis) return
   window.speechSynthesis.cancel()
+  const locales = { en: 'en-NG', ha: 'ha-NG', yo: 'yo-NG', ig: 'ig-NG', ar: 'ar-SA', fr: 'fr-FR' }
+  const locale = locales[language] || 'en-US'
   const utterance = new SpeechSynthesisUtterance(text)
+  utterance.lang = locale
   utterance.rate = 0.95
   utterance.pitch = 1
+  const availableVoice = window.speechSynthesis.getVoices().find((voice) => voice.lang?.toLowerCase().startsWith(locale.slice(0, 2).toLowerCase()))
+  if (availableVoice) utterance.voice = availableVoice
   window.speechSynthesis.speak(utterance)
 }
 
@@ -195,7 +200,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     }
     setMessages((prev) => [...prev, { role: 'assistant', text: answer.text, routes: answer.routes || [] }])
     setMode('idle')
-    if (voiceEnabled) speak(answer.text)
+    if (voiceEnabled) speak(answer.text, assistantLanguage)
   }
 
   const startVoiceInput = () => {
