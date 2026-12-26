@@ -161,18 +161,40 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     ])
   }
 
-  const sendMessage = (value = input) => {
+  const sendMessage = async (value = input) => {
     const cleanValue = String(value || '').trim()
-    if (!cleanValue) return
+    if (!cleanValue || mode === 'thinking') return
     if (!chatUnlocked) {
       setMessages((prev) => [...prev, { role: 'assistant', text: 'Please submit the support request form first. You only need a valid email, your name, request details, and optional documents.', routes: [{ label: 'Track Request', href: '/request-tracker' }] }])
       return
     }
     setMode('thinking')
-    const answer = buildResponse(cleanValue, portal, supportCase)
-    setMessages((prev) => [...prev, { role: 'user', text: cleanValue }, { role: 'assistant', text: answer.text, routes: answer.routes || [] }])
+    setMessages((prev) => [...prev, { role: 'user', text: cleanValue }])
     setInput('')
-    window.setTimeout(() => setMode('idle'), 450)
+    let answer = buildResponse(cleanValue, portal, supportCase)
+    try {
+      const response = await fetch('/api/support/assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: cleanValue,
+          portal,
+          language: languageLabels[assistantLanguage] || 'English',
+          caseId: supportCase?.caseId || '',
+          history: messages.slice(-6).map((item) => ({ role: item.role, text: item.text })),
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (response.ok && data.answer) {
+        answer = { text: data.answer, routes: findRoutes(cleanValue + ' ' + data.answer) }
+      } else if (data.error) {
+        answer = { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
+      }
+    } catch {
+      answer = { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
+    }
+    setMessages((prev) => [...prev, { role: 'assistant', text: answer.text, routes: answer.routes || [] }])
+    setMode('idle')
     if (voiceEnabled) speak(answer.text)
   }
 
@@ -187,15 +209,30 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
       return
     }
     const recognition = new SpeechRecognition()
-    recognition.lang = assistantLanguage === 'en' ? 'en-US' : assistantLanguage
+    const locales = { en: 'en-NG', ha: 'ha-NG', yo: 'yo-NG', ig: 'ig-NG', ar: 'ar-SA', fr: 'fr-FR' }
+    recognition.lang = locales[assistantLanguage] || 'en-US'
     recognition.interimResults = false
     recognition.maxAlternatives = 1
     recognition.onstart = () => setMode('listening')
-    recognition.onerror = () => setMode('idle')
-    recognition.onend = () => setMode('idle')
-    recognition.onresult = (event) => sendMessage(event.results?.[0]?.[0]?.transcript || '')
+    recognition.onerror = (event) => {
+      setMode('idle')
+      const message = event.error === 'not-allowed'
+        ? 'Microphone permission was denied. Allow microphone access in your browser settings.'
+        : `Voice input stopped: ${event.error || 'browser error'}.`
+      setMessages((prev) => [...prev, { role: 'assistant', text: message, routes: [] }])
+    }
+    recognition.onend = () => {
+      setMode((current) => current === 'listening' ? 'idle' : current)
+      recognitionRef.current = null
+    }
+    recognition.onresult = (event) => { void sendMessage(event.results?.[0]?.[0]?.transcript || '') }
     recognitionRef.current = recognition
-    recognition.start()
+    try {
+      recognition.start()
+    } catch (error) {
+      setMode('idle')
+      setMessages((prev) => [...prev, { role: 'assistant', text: error.message || 'Voice input could not start.', routes: [] }])
+    }
   }
 
   const minimizeAssistant = () => {
