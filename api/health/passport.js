@@ -77,9 +77,8 @@ export default async function handler(req, res) {
   const patientFilters = [patientId, patientCode].filter(Boolean)
 
   const tables = [
-    ['consultations', 'created_at', 30, false],
+    ['consultations_ng', 'created_at', 30, false],
     ['patient_files', 'created_at', 50, false],
-    ['health_records', 'created_at', 50, false],
     ['prescriptions', 'issued_at', 50, false],
     ['lab_orders', 'created_at', 50, false],
     ['patient_consents', 'created_at', 80, false],
@@ -108,9 +107,8 @@ export default async function handler(req, res) {
   ]
 
   const timeline = [...(data.health_passport_events || []).map(normalizeTimelineItem)]
-  appendItems(timeline, data.consultations, 'consultation', (item) => item.consultation_type || item.channel || 'Consultation', (item) => item.status || item.description || item.notes || '', (item) => item.scheduled_date || item.created_at)
+  appendItems(timeline, data.consultations_ng, 'consultation', (item) => item.consultation_type || item.channel || 'Consultation', (item) => item.status || item.description || item.notes || '', (item) => item.scheduled_date || item.created_at)
   appendItems(timeline, data.patient_files, 'document', (item) => item.file_name || item.name || 'Patient document', (item) => item.file_type || item.mime_type || item.upload_type || '', 'created_at')
-  appendItems(timeline, data.health_records, 'health_record', (item) => item.file_name || item.record_type || 'Health record', (item) => item.test_result || item.notes || item.record_type || '', 'created_at')
   appendItems(timeline, data.prescriptions, 'prescription', 'Prescription issued', (item) => item.medications || item.prescription_text || item.notes || '', (item) => item.issued_at || item.created_at)
   appendItems(timeline, data.lab_orders, 'lab_order', (item) => item.test_name || 'Lab request', (item) => item.status || item.notes || '', 'created_at')
   appendItems(timeline, data.patient_consents, 'consent', (item) => `Consent: ${item.consent_type || 'care'}`, (item) => item.consent_given ? 'Consent recorded as given' : 'Consent not given', 'created_at')
@@ -145,9 +143,8 @@ export default async function handler(req, res) {
     patient,
     patientCode: patientCode || null,
     timeline: sortedTimeline,
-    consultations: data.consultations || [],
+    consultations: data.consultations_ng || [],
     files: data.patient_files || [],
-    healthRecords: data.health_records || [],
     prescriptions: data.prescriptions || [],
     labOrders: [...(data.lab_orders || []), ...(data.lab_workflow_orders || [])],
     medicationOrders: data.medication_orders || [],
