@@ -390,7 +390,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
                 <div className="mt-4 space-y-3">
                   {visibleMessages.map((message, index) => (
                     <div key={`${message.role}-${index}`} className={`rounded-2xl px-4 py-3 text-sm leading-6 ${message.role === 'assistant' ? 'bg-slate-100 text-slate-700' : 'ml-8 bg-brand-700 text-white'}`}>
-                      <p>{message.text}</p>
+                      <p className="whitespace-pre-wrap">{message.text}</p>
                       {message.role === 'assistant' && Array.isArray(message.routes) && message.routes.length > 0 && (
                         <div className="mt-3 flex flex-wrap gap-2">
                           {message.routes.map((route) => <button key={`${route.href}-${route.label}`} type="button" onClick={() => navigateTo(route.href)} className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-2 text-xs font-bold text-brand-700 shadow-sm ring-1 ring-brand-100 hover:bg-brand-50">{route.label}<ArrowRight className="h-3.5 w-3.5" /></button>)}
@@ -417,7 +417,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
               </div>
               <button type="button" onClick={() => setVoiceEnabled((value) => !value)} disabled={!chatUnlocked} className={`rounded-full px-3 py-2 text-xs font-bold ${voiceEnabled ? 'bg-brand-700 text-white' : 'bg-white text-slate-600'} shadow-sm disabled:opacity-40`} title="Toggle spoken replies">{voiceEnabled ? 'Voice on' : 'Voice off'}</button>
               <button type="button" onClick={mode === 'listening' ? () => recognitionRef.current?.stop?.() : startVoiceInput} disabled={!chatUnlocked} className={`rounded-full p-3 ${mode === 'listening' ? 'bg-red-600 text-white' : 'bg-white text-slate-600'} shadow-sm disabled:opacity-40`} title="Voice input">{mode === 'listening' ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}</button>
-              <div className="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-white px-4 py-2 shadow-sm"><MessageCircle className="h-4 w-4 shrink-0 text-slate-400" /><input disabled={!chatUnlocked} value={input} onChange={(event) => setInput(event.target.value)} placeholder={chatUnlocked ? (healthChat ? 'Describe your symptom or ask about a medicine...' : 'Ask about bookings, account, files, or support...') : 'Submit a support request to unlock chat'} className="min-w-0 flex-1 bg-transparent text-sm outline-none disabled:cursor-not-allowed" /></div>
+              <div className="flex min-w-0 flex-1 items-start gap-2 rounded-2xl bg-white px-4 py-2 shadow-sm"><MessageCircle className="mt-1 h-4 w-4 shrink-0 text-slate-400" /><textarea rows={2} disabled={!chatUnlocked} value={input} onChange={(event) => setInput(event.target.value)} placeholder={chatUnlocked ? (healthChat ? 'Describe your symptom or ask about a medicine...' : 'Ask about bookings, account, files, or support...') : 'Submit a support request to unlock chat'} aria-label={healthChat ? 'Describe your health question' : 'Describe your support question'} className="max-h-32 min-h-10 min-w-0 flex-1 resize-y bg-transparent text-sm leading-6 outline-none disabled:cursor-not-allowed" /></div>
               <button type="submit" disabled={!chatUnlocked} className="rounded-full bg-brand-700 p-3 text-white shadow-lg shadow-brand-700/20 hover:bg-brand-600 disabled:bg-slate-300"><Send className="h-4 w-4" /></button>
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
