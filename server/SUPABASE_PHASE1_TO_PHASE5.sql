@@ -1,17 +1,21 @@
 -- =====================================================================
--- GLOBALDOCTORCONNECT PHASE 1–5 ADDITIVE SUPABASE MIGRATION
--- Run AFTER the core platform schema (patients, doctors, facilities, etc.).
--- Creates all feature tables for Health OS, Clinical Safety, PHC operations,
--- Compliance, AI summaries, plus support and legacy prescription compatibility.
--- Idempotent feature-table creation; does not delete clinical/user records.
--- Does not enable RLS policies. Review and apply production RLS separately.
+-- GLOBALDOCTORCONNECT - CONSOLIDATED PHASE 1 TO PHASE 5 MIGRATION
+-- Run the existing core schema first (server/SUPABASE_FULL_REPAIR_SCHEMA.sql)
+-- if this Supabase project does not already have patients, doctors,
+-- facilities, appointments, consultations_ng, prescriptions, and related
+-- platform tables. Then run THIS file once in Supabase SQL Editor.
+--
+-- Includes Health OS, Clinical Safety, Hospital/PHC, Compliance, AI Upgrade,
+-- legacy prescriptions, support inbox/assigned staff, and schema compatibility.
+-- Additive migration: does not delete patient data. It does not enable RLS;
+-- review and enable table-specific production RLS policies before PHI use.
 -- =====================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 
 -- =====================================================================
--- INCLUDED SOURCE MIGRATION: server/phase1-health-os.sql
+-- PHASE MIGRATION SOURCE: server/phase1-health-os.sql
 -- =====================================================================
 
 -- ============================================
@@ -158,7 +162,7 @@ CREATE TRIGGER update_clinical_soap_notes_updated_at BEFORE UPDATE ON clinical_s
 
 
 -- =====================================================================
--- INCLUDED SOURCE MIGRATION: server/phase2-clinical-safety.sql
+-- PHASE MIGRATION SOURCE: server/phase2-clinical-safety.sql
 -- =====================================================================
 
 -- GlobalDoc Connect - Phase 2 Clinical Workflow
@@ -285,7 +289,7 @@ CREATE INDEX IF NOT EXISTS idx_consultation_summaries_consultation ON consultati
 
 
 -- =====================================================================
--- INCLUDED SOURCE MIGRATION: server/phase3-hospital-phc.sql
+-- PHASE MIGRATION SOURCE: server/phase3-hospital-phc.sql
 -- =====================================================================
 
 -- GlobalDoc Connect - Phase 3 Hospital / PHC Operations
@@ -334,6 +338,9 @@ CREATE TABLE IF NOT EXISTS facility_queue_entries (
 
 CREATE TABLE IF NOT EXISTS facility_referrals (
   id TEXT PRIMARY KEY,
+  code TEXT UNIQUE,
+  facility_id TEXT,
+  facility_type TEXT,
   patient_id TEXT,
   patient_code TEXT,
   from_facility_id TEXT,
@@ -351,6 +358,10 @@ CREATE TABLE IF NOT EXISTS facility_referrals (
 );
 
 -- Add missing Phase 3 columns when an older core-schema referral table already exists.
+-- Add fields required by both the old core referral workflow and this PHC referral workflow.
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS code TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS facility_id TEXT;
+ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS facility_type TEXT;
 ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS patient_code TEXT;
 ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS from_facility_id TEXT;
 ALTER TABLE public.facility_referrals ADD COLUMN IF NOT EXISTS to_facility_id TEXT;
@@ -402,6 +413,7 @@ CREATE INDEX IF NOT EXISTS idx_phc_patients_facility ON phc_patients(facility_id
 CREATE INDEX IF NOT EXISTS idx_facility_queue_facility ON facility_queue_entries(facility_id, status);
 CREATE INDEX IF NOT EXISTS idx_facility_queue_patient ON facility_queue_entries(patient_id, patient_code);
 CREATE INDEX IF NOT EXISTS idx_facility_referrals_patient ON facility_referrals(patient_id, patient_code);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_facility_referrals_code ON facility_referrals(code);
 CREATE INDEX IF NOT EXISTS idx_facility_referrals_from ON facility_referrals(from_facility_id, status);
 CREATE INDEX IF NOT EXISTS idx_pharmacy_dispense_patient ON pharmacy_dispense_records(patient_id, patient_code);
 CREATE INDEX IF NOT EXISTS idx_lab_workflow_patient ON lab_workflow_orders(patient_id, patient_code);
@@ -433,7 +445,7 @@ CREATE TRIGGER update_lab_workflow_updated_at BEFORE UPDATE ON lab_workflow_orde
 
 
 -- =====================================================================
--- INCLUDED SOURCE MIGRATION: server/phase4-population-health.sql
+-- PHASE MIGRATION SOURCE: server/phase4-population-health.sql
 -- =====================================================================
 
 -- GlobalDoc Connect - Phase 4 Compliance Hardening
@@ -508,8 +520,264 @@ CREATE INDEX IF NOT EXISTS idx_gd_consent_history ON gd_consent_history(patient_
 CREATE INDEX IF NOT EXISTS idx_gd_admin_security_steps ON gd_admin_security_steps(user_id, user_type, status);
 
 
- 
--- PHASE 2 LEGACY PRESCRIPTION API COMPATIBILITY
+
+-- =====================================================================
+-- PHASE MIGRATION SOURCE: server/phase5-ai-upgrade.sql
+-- =====================================================================
+
+-- GlobalDoctorConnect - Phase 5 AI Upgrade
+-- Safe intake summaries, doctor-facing summaries, support summaries and guardrail audit records.
+-- AI outputs are assistive text only and require human review. This migration does not store raw audio.
+
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+CREATE TABLE IF NOT EXISTS public.gd_assistant_intakes (
+  id TEXT PRIMARY KEY,
+  patient_id TEXT,
+  patient_code TEXT,
+  language_name TEXT DEFAULT 'English',
+  intake_text TEXT,
+  summary_text TEXT,
+  routing_note TEXT DEFAULT 'human review',
+  safety_notice TEXT DEFAULT 'summary only',
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.gd_staff_summaries (
+  id TEXT PRIMARY KEY,
+  patient_id TEXT,
+  patient_code TEXT,
+  summary_type TEXT DEFAULT 'doctor',
+  source_text TEXT,
+  summary_text TEXT NOT NULL,
+  reviewer_type TEXT DEFAULT 'staff',
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.gd_support_summaries (
+  id TEXT PRIMARY KEY,
+  request_id TEXT,
+  requester_name TEXT,
+  source_text TEXT,
+  summary_text TEXT NOT NULL,
+  urgency TEXT DEFAULT 'normal',
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.gd_safety_reviews (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  user_type TEXT,
+  source_text TEXT,
+  review_result TEXT DEFAULT 'safe_summary_only',
+  reviewer_note TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_gd_assistant_intakes_patient ON public.gd_assistant_intakes(patient_id, patient_code);
+CREATE INDEX IF NOT EXISTS idx_gd_staff_summaries_patient ON public.gd_staff_summaries(patient_id, patient_code, summary_type);
+CREATE INDEX IF NOT EXISTS idx_gd_support_summaries_request ON public.gd_support_summaries(request_id);
+CREATE INDEX IF NOT EXISTS idx_gd_safety_reviews_user ON public.gd_safety_reviews(user_id, user_type);
+
+ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS patient_code TEXT;
+ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS language_name TEXT DEFAULT 'English';
+ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS intake_text TEXT;
+ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS summary_text TEXT;
+ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS routing_note TEXT DEFAULT 'human review';
+ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS safety_notice TEXT DEFAULT 'summary only';
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS patient_code TEXT;
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS summary_type TEXT DEFAULT 'doctor';
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS source_text TEXT;
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS summary_text TEXT;
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS reviewer_type TEXT DEFAULT 'staff';
+ALTER TABLE public.gd_support_summaries ADD COLUMN IF NOT EXISTS request_id TEXT;
+ALTER TABLE public.gd_support_summaries ADD COLUMN IF NOT EXISTS requester_name TEXT;
+ALTER TABLE public.gd_support_summaries ADD COLUMN IF NOT EXISTS source_text TEXT;
+ALTER TABLE public.gd_support_summaries ADD COLUMN IF NOT EXISTS summary_text TEXT;
+ALTER TABLE public.gd_support_summaries ADD COLUMN IF NOT EXISTS urgency TEXT DEFAULT 'normal';
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS user_type TEXT;
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS source_text TEXT;
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS review_result TEXT DEFAULT 'safe_summary_only';
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS reviewer_note TEXT;
+
+NOTIFY pgrst, 'reload schema';
+
+
+-- =====================================================================
+-- COMPATIBILITY: PHASE 1 TABLES
+-- Ensure API columns exist when tables were created by earlier partial
+-- migrations. ADD COLUMN IF NOT EXISTS preserves existing patient data.
+-- =====================================================================
+
+ALTER TABLE public.patient_consents ADD COLUMN IF NOT EXISTS patient_id TEXT;
+ALTER TABLE public.patient_consents ADD COLUMN IF NOT EXISTS consent_type TEXT;
+ALTER TABLE public.patient_consents ADD COLUMN IF NOT EXISTS consent_given BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.patient_consents ADD COLUMN IF NOT EXISTS consent_version TEXT DEFAULT 'phase1-v1';
+ALTER TABLE public.patient_consents ADD COLUMN IF NOT EXISTS source TEXT DEFAULT 'health_os';
+ALTER TABLE public.patient_consents ADD COLUMN IF NOT EXISTS actor_type TEXT DEFAULT 'patient';
+ALTER TABLE public.patient_consents ADD COLUMN IF NOT EXISTS actor_id TEXT;
+ALTER TABLE public.patient_consents ADD COLUMN IF NOT EXISTS ip_address TEXT;
+ALTER TABLE public.patient_consents ADD COLUMN IF NOT EXISTS user_agent TEXT;
+ALTER TABLE public.patient_consents ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+
+ALTER TABLE public.clinical_triage_events ADD COLUMN IF NOT EXISTS patient_id TEXT;
+ALTER TABLE public.clinical_triage_events ADD COLUMN IF NOT EXISTS patient_name TEXT;
+ALTER TABLE public.clinical_triage_events ADD COLUMN IF NOT EXISTS symptoms TEXT;
+ALTER TABLE public.clinical_triage_events ADD COLUMN IF NOT EXISTS duration TEXT;
+ALTER TABLE public.clinical_triage_events ADD COLUMN IF NOT EXISTS severity TEXT DEFAULT 'unknown';
+ALTER TABLE public.clinical_triage_events ADD COLUMN IF NOT EXISTS pregnancy_status TEXT;
+ALTER TABLE public.clinical_triage_events ADD COLUMN IF NOT EXISTS age TEXT;
+ALTER TABLE public.clinical_triage_events ADD COLUMN IF NOT EXISTS red_flags JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.clinical_triage_events ADD COLUMN IF NOT EXISTS emergency_recommended BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.clinical_triage_events ADD COLUMN IF NOT EXISTS recommended_action TEXT;
+ALTER TABLE public.clinical_triage_events ADD COLUMN IF NOT EXISTS source TEXT DEFAULT 'ai_health_os';
+
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS patient_id TEXT;
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS doctor_id TEXT;
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS consultation_id TEXT;
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS title TEXT;
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS diagnosis TEXT;
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS goals TEXT;
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS instructions TEXT;
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS red_flags TEXT;
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS follow_up_date TIMESTAMPTZ;
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'active';
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS created_by_type TEXT DEFAULT 'system';
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS created_by_id TEXT;
+ALTER TABLE public.patient_care_plans ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+ALTER TABLE public.care_plan_tasks ADD COLUMN IF NOT EXISTS care_plan_id TEXT;
+ALTER TABLE public.care_plan_tasks ADD COLUMN IF NOT EXISTS patient_id TEXT;
+ALTER TABLE public.care_plan_tasks ADD COLUMN IF NOT EXISTS task_type TEXT DEFAULT 'instruction';
+ALTER TABLE public.care_plan_tasks ADD COLUMN IF NOT EXISTS title TEXT;
+ALTER TABLE public.care_plan_tasks ADD COLUMN IF NOT EXISTS details TEXT;
+ALTER TABLE public.care_plan_tasks ADD COLUMN IF NOT EXISTS due_at TIMESTAMPTZ;
+ALTER TABLE public.care_plan_tasks ADD COLUMN IF NOT EXISTS completed BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.care_plan_tasks ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS patient_id TEXT;
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS doctor_id TEXT;
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS consultation_id TEXT;
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS subjective TEXT;
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS objective TEXT;
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS assessment TEXT;
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS plan TEXT;
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS diagnosis TEXT;
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS follow_up TEXT;
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'draft';
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS signed_at TIMESTAMPTZ;
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+ALTER TABLE public.clinical_soap_notes ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+ALTER TABLE public.health_passport_events ADD COLUMN IF NOT EXISTS patient_id TEXT;
+ALTER TABLE public.health_passport_events ADD COLUMN IF NOT EXISTS event_type TEXT;
+ALTER TABLE public.health_passport_events ADD COLUMN IF NOT EXISTS title TEXT;
+ALTER TABLE public.health_passport_events ADD COLUMN IF NOT EXISTS summary TEXT;
+ALTER TABLE public.health_passport_events ADD COLUMN IF NOT EXISTS source_table TEXT;
+ALTER TABLE public.health_passport_events ADD COLUMN IF NOT EXISTS source_id TEXT;
+ALTER TABLE public.health_passport_events ADD COLUMN IF NOT EXISTS event_at TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE public.health_passport_events ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+
+ALTER TABLE public.advanced_audit_events ADD COLUMN IF NOT EXISTS actor_id TEXT;
+ALTER TABLE public.advanced_audit_events ADD COLUMN IF NOT EXISTS actor_type TEXT;
+ALTER TABLE public.advanced_audit_events ADD COLUMN IF NOT EXISTS action TEXT;
+ALTER TABLE public.advanced_audit_events ADD COLUMN IF NOT EXISTS resource_type TEXT;
+ALTER TABLE public.advanced_audit_events ADD COLUMN IF NOT EXISTS resource_id TEXT;
+ALTER TABLE public.advanced_audit_events ADD COLUMN IF NOT EXISTS risk_level TEXT DEFAULT 'info';
+ALTER TABLE public.advanced_audit_events ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+
+-- =====================================================================
+-- COMPATIBILITY: PHASE 2 CLINICAL TABLES
+-- The UI and API use these exact names. Legacy prescriptions remain a
+-- separate table created below; do not substitute public.medication.
+-- =====================================================================
+
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS patient_id TEXT;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS doctor_id TEXT;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS consultation_id TEXT;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS diagnosis TEXT;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS patient_age TEXT;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS pregnancy_status TEXT;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS allergies JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS current_medications JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'draft';
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS verification_code TEXT;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS verification_url TEXT;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS issued_at TIMESTAMPTZ;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMPTZ;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+ALTER TABLE public.medication_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS order_id TEXT;
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS medicine_name TEXT;
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS dose TEXT;
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS route TEXT;
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS frequency TEXT;
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS duration TEXT;
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS quantity TEXT;
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS instructions TEXT;
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS allow_substitution BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS refill_count INTEGER DEFAULT 0;
+
+ALTER TABLE public.medication_order_checks ADD COLUMN IF NOT EXISTS order_id TEXT;
+ALTER TABLE public.medication_order_checks ADD COLUMN IF NOT EXISTS check_type TEXT;
+ALTER TABLE public.medication_order_checks ADD COLUMN IF NOT EXISTS severity TEXT DEFAULT 'info';
+ALTER TABLE public.medication_order_checks ADD COLUMN IF NOT EXISTS message TEXT;
+ALTER TABLE public.medication_order_checks ADD COLUMN IF NOT EXISTS item_id TEXT;
+
+ALTER TABLE public.order_verifications ADD COLUMN IF NOT EXISTS order_id TEXT;
+ALTER TABLE public.order_verifications ADD COLUMN IF NOT EXISTS verification_code TEXT;
+ALTER TABLE public.order_verifications ADD COLUMN IF NOT EXISTS verified_by_type TEXT;
+ALTER TABLE public.order_verifications ADD COLUMN IF NOT EXISTS verified_by_id TEXT;
+ALTER TABLE public.order_verifications ADD COLUMN IF NOT EXISTS verified_by_name TEXT;
+ALTER TABLE public.order_verifications ADD COLUMN IF NOT EXISTS result TEXT DEFAULT 'viewed';
+ALTER TABLE public.order_verifications ADD COLUMN IF NOT EXISTS ip_address TEXT;
+ALTER TABLE public.order_verifications ADD COLUMN IF NOT EXISTS user_agent TEXT;
+
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS lab_order_id TEXT;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS patient_id TEXT;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS doctor_id TEXT;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS facility_id TEXT;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS test_name TEXT;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS result_text TEXT;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS result_value TEXT;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS unit TEXT;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS reference_range TEXT;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS abnormal_flag BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS critical_flag BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS doctor_acknowledged BOOLEAN DEFAULT FALSE;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS acknowledged_at TIMESTAMPTZ;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'uploaded';
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS uploaded_by_type TEXT DEFAULT 'facility';
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS uploaded_by_id TEXT;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+ALTER TABLE public.lab_results ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS consultation_id TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS patient_id TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS doctor_id TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS reason_for_visit TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS clinical_findings TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS diagnosis TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS treatment_given TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS medication_summary TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS lab_summary TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS follow_up_plan TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS red_flags TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS patient_friendly_summary TEXT;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'draft';
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS finalized_at TIMESTAMPTZ;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+ALTER TABLE public.consultation_summaries ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+-- =====================================================================
+-- LEGACY PRESCRIPTION COMPATIBILITY
+-- Older doctor/patient portals use /api/prescriptions and public.prescriptions.
+-- The Phase 2 Clinical Safety page uses medication_orders instead.
+-- =====================================================================
+
 CREATE TABLE IF NOT EXISTS public.prescriptions (
   id TEXT PRIMARY KEY,
   consultation_id TEXT,
@@ -546,12 +814,11 @@ ALTER TABLE public.prescriptions ADD COLUMN IF NOT EXISTS notes TEXT;
 ALTER TABLE public.prescriptions ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'sent';
 ALTER TABLE public.prescriptions ADD COLUMN IF NOT EXISTS issued_at TIMESTAMPTZ DEFAULT NOW();
 ALTER TABLE public.prescriptions ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
-CREATE INDEX IF NOT EXISTS idx_prescriptions_patient_id ON public.prescriptions(patient_id, issued_at DESC);
-CREATE INDEX IF NOT EXISTS idx_prescriptions_doctor_id ON public.prescriptions(doctor_id, issued_at DESC);
-CREATE INDEX IF NOT EXISTS idx_prescriptions_facility_id ON public.prescriptions(facility_id, issued_at DESC);
-CREATE INDEX IF NOT EXISTS idx_prescriptions_consultation_id ON public.prescriptions(consultation_id);
 
--- SUPPORT REQUESTS, MESSAGES, FILES AND STAFF ACCESS
+-- =====================================================================
+-- COMPATIBILITY: SUPPORT TICKETS AND ASSIGNED STAFF EMAIL WORKFLOW
+-- =====================================================================
+
 CREATE TABLE IF NOT EXISTS public.support_tickets (
   id TEXT PRIMARY KEY,
   full_name TEXT NOT NULL,
@@ -569,9 +836,18 @@ CREATE TABLE IF NOT EXISTS public.support_tickets (
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS full_name TEXT;
+ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS country TEXT;
+ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS language TEXT DEFAULT 'English';
+ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS subject TEXT;
+ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS complaint TEXT;
+ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS preferred_contact TEXT DEFAULT 'Email';
+ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'new';
+ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS source TEXT DEFAULT 'ai_assistant';
+ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS agent_email TEXT;
 ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS assigned_to TEXT;
 ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS notes TEXT;
-ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS agent_email TEXT;
 ALTER TABLE public.support_tickets ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
 
 CREATE TABLE IF NOT EXISTS public.support_files (
@@ -586,6 +862,15 @@ CREATE TABLE IF NOT EXISTS public.support_files (
   storage_status TEXT DEFAULT 'stored',
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE public.support_files ADD COLUMN IF NOT EXISTS ticket_id TEXT;
+ALTER TABLE public.support_files ADD COLUMN IF NOT EXISTS file_name TEXT;
+ALTER TABLE public.support_files ADD COLUMN IF NOT EXISTS file_type TEXT;
+ALTER TABLE public.support_files ADD COLUMN IF NOT EXISTS file_size BIGINT;
+ALTER TABLE public.support_files ADD COLUMN IF NOT EXISTS file_url TEXT;
+ALTER TABLE public.support_files ADD COLUMN IF NOT EXISTS file_path TEXT;
+ALTER TABLE public.support_files ADD COLUMN IF NOT EXISTS storage_bucket TEXT DEFAULT 'support-documents';
+ALTER TABLE public.support_files ADD COLUMN IF NOT EXISTS storage_status TEXT DEFAULT 'stored';
+
 CREATE TABLE IF NOT EXISTS public.support_notifications (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES public.support_tickets(id) ON DELETE CASCADE,
@@ -594,6 +879,11 @@ CREATE TABLE IF NOT EXISTS public.support_notifications (
   is_read BOOLEAN DEFAULT FALSE,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE public.support_notifications ADD COLUMN IF NOT EXISTS ticket_id TEXT;
+ALTER TABLE public.support_notifications ADD COLUMN IF NOT EXISTS notification_type TEXT;
+ALTER TABLE public.support_notifications ADD COLUMN IF NOT EXISTS recipient_email TEXT;
+ALTER TABLE public.support_notifications ADD COLUMN IF NOT EXISTS is_read BOOLEAN DEFAULT FALSE;
+
 CREATE TABLE IF NOT EXISTS public.support_messages (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES public.support_tickets(id) ON DELETE CASCADE,
@@ -602,6 +892,11 @@ CREATE TABLE IF NOT EXISTS public.support_messages (
   message TEXT NOT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE public.support_messages ADD COLUMN IF NOT EXISTS ticket_id TEXT;
+ALTER TABLE public.support_messages ADD COLUMN IF NOT EXISTS sender_type TEXT DEFAULT 'agent';
+ALTER TABLE public.support_messages ADD COLUMN IF NOT EXISTS sender_email TEXT;
+ALTER TABLE public.support_messages ADD COLUMN IF NOT EXISTS message TEXT;
+
 CREATE TABLE IF NOT EXISTS public.support_staff_access_tokens (
   id TEXT PRIMARY KEY,
   ticket_id TEXT NOT NULL REFERENCES public.support_tickets(id) ON DELETE CASCADE,
@@ -611,6 +906,12 @@ CREATE TABLE IF NOT EXISTS public.support_staff_access_tokens (
   used_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE public.support_staff_access_tokens ADD COLUMN IF NOT EXISTS ticket_id TEXT;
+ALTER TABLE public.support_staff_access_tokens ADD COLUMN IF NOT EXISTS staff_email TEXT;
+ALTER TABLE public.support_staff_access_tokens ADD COLUMN IF NOT EXISTS token_hash TEXT;
+ALTER TABLE public.support_staff_access_tokens ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE public.support_staff_access_tokens ADD COLUMN IF NOT EXISTS used_at TIMESTAMPTZ;
+
 CREATE TABLE IF NOT EXISTS public.support_staff_sessions (
   id TEXT PRIMARY KEY,
   staff_email TEXT NOT NULL,
@@ -619,6 +920,11 @@ CREATE TABLE IF NOT EXISTS public.support_staff_sessions (
   revoked_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE public.support_staff_sessions ADD COLUMN IF NOT EXISTS staff_email TEXT;
+ALTER TABLE public.support_staff_sessions ADD COLUMN IF NOT EXISTS token_hash TEXT;
+ALTER TABLE public.support_staff_sessions ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE public.support_staff_sessions ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
+
 CREATE INDEX IF NOT EXISTS idx_support_tickets_created_at ON public.support_tickets(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_support_tickets_email ON public.support_tickets(email);
 CREATE INDEX IF NOT EXISTS idx_support_tickets_assigned_to ON public.support_tickets(assigned_to, status);
@@ -629,51 +935,8 @@ CREATE INDEX IF NOT EXISTS idx_support_staff_access_tokens_ticket ON public.supp
 CREATE INDEX IF NOT EXISTS idx_support_staff_access_tokens_expiry ON public.support_staff_access_tokens(expires_at);
 CREATE INDEX IF NOT EXISTS idx_support_staff_sessions_email ON public.support_staff_sessions(staff_email, expires_at);
 
--- PHASE 5 AI SUPPORT / CLINICAL SUMMARY DATA (no raw audio is stored)
-CREATE TABLE IF NOT EXISTS public.gd_assistant_intakes (
-  id TEXT PRIMARY KEY,
-  patient_id TEXT,
-  patient_code TEXT,
-  language_name TEXT DEFAULT 'English',
-  intake_text TEXT,
-  summary_text TEXT,
-  routing_note TEXT DEFAULT 'human review',
-  safety_notice TEXT DEFAULT 'summary only',
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
-);
-CREATE TABLE IF NOT EXISTS public.gd_staff_summaries (
-  id TEXT PRIMARY KEY,
-  patient_id TEXT,
-  patient_code TEXT,
-  summary_type TEXT DEFAULT 'doctor',
-  source_text TEXT,
-  summary_text TEXT NOT NULL,
-  reviewer_type TEXT DEFAULT 'staff',
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-CREATE TABLE IF NOT EXISTS public.gd_support_summaries (
-  id TEXT PRIMARY KEY,
-  request_id TEXT,
-  requester_name TEXT,
-  source_text TEXT,
-  summary_text TEXT NOT NULL,
-  urgency TEXT DEFAULT 'normal',
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-CREATE TABLE IF NOT EXISTS public.gd_safety_reviews (
-  id TEXT PRIMARY KEY,
-  user_id TEXT,
-  user_type TEXT,
-  source_text TEXT,
-  review_result TEXT DEFAULT 'safe_summary_only',
-  reviewer_note TEXT,
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_gd_assistant_intakes_patient ON public.gd_assistant_intakes(patient_id, patient_code);
-CREATE INDEX IF NOT EXISTS idx_gd_staff_summaries_patient ON public.gd_staff_summaries(patient_id, patient_code, summary_type);
-CREATE INDEX IF NOT EXISTS idx_gd_support_summaries_request ON public.gd_support_summaries(request_id);
-CREATE INDEX IF NOT EXISTS idx_gd_safety_reviews_user ON public.gd_safety_reviews(user_id, user_type);
+-- =====================================================================
+-- POSTGREST REFRESH
+-- =====================================================================
 
--- Notify PostgREST to refresh its table/column cache after migration.
 NOTIFY pgrst, 'reload schema';
