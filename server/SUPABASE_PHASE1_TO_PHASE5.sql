@@ -1,6 +1,6 @@
 -- =====================================================================
 -- GLOBALDOCTORCONNECT - CONSOLIDATED PHASE 1 TO PHASE 5 MIGRATION
--- Run the existing core schema first (server/SUPABASE_FULL_REPAIR_SCHEMA.sql)
+-- Run the existing core schema first (SUPABASE_FULL_REPAIR_SCHEMA.sql)
 -- if this Supabase project does not already have patients, doctors,
 -- facilities, appointments, consultations_ng, prescriptions, and related
 -- platform tables. Then run THIS file once in Supabase SQL Editor.
