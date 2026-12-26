@@ -26,6 +26,7 @@ Set these in the Vercel project settings for every environment that should run s
 
 - `SUPABASE_URL`: the Supabase project URL.
 - `SUPABASE_SERVICE_ROLE_KEY`: the server-only service role key. Never expose this as a `VITE_` variable or in browser code.
+- `JWT_SECRET`: configure one stable, strong server-side secret consistently for the platform API and Vercel functions. The Clinical AI verifies the same HMAC-signed patient/doctor session proof used by the platform. If unset, the current signing code falls back to `SUPABASE_SERVICE_ROLE_KEY`.
 
 The assigned-staff inbox, one-time staff sign-in, and support message workflow intentionally require the server-side service role key. These actions now share the consolidated `/api/support/tickets` handler to keep the serverless function count lower.
 
