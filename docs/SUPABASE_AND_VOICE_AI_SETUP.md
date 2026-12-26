@@ -107,7 +107,7 @@ Before the Health AI is used for real clinical decision-making, complete all of 
 - Have licensed doctors and pharmacists review and approve the scope, symptom escalation rules, medicine content, and patient-facing language.
 - Add a maintained, licensed medicines knowledge source for indications, contraindications, pregnancy/paediatric cautions, adverse effects, and drug-drug interactions. Do not rely on model memory for interaction checking or patient-specific dosing.
 - Validate clinical content against approved and current national/local guidance; run clinical red-team testing covering children, pregnancy, older adults, chronic disease, allergies, overdose, self-harm, emergencies, and misleading/incomplete patient histories.
-- Complete privacy, consent, data-retention, security, role-access, and applicable Nigerian/international regulatory reviews before enabling real patient use.
+- Complete privacy, consent, data-retention, security, role-access, and applicable Nigerian/international regulatory reviews before enabling real patient use. For Nigeria, assess the product's intended purpose against NAFDAC's [Software as a Medical Device registration guideline](https://nafdac.gov.ng/wp-content/uploads/Files/Resources/Guidelines/DR_And_R_Guidelines/Guidelines-for-Registration-of-Software-as-a-Medical-Device-SaMD-in-Nigeria.pdf), including its clinical evaluation, technical validation, clinical validation, classification, and registration requirements where applicable.
 - Provide clinician escalation and an auditable process for reviewing safety incidents and outdated content.
 
 Do not market this implementation as a medical-grade or fully validated clinical AI until those release gates have been independently completed.
