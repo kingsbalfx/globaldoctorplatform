@@ -586,7 +586,7 @@ function AdminDashboard({ doctor, onLogout }) {
             <div className="grid gap-6 md:grid-cols-2">
               <div className="bg-brand-50 rounded-3xl p-8 border border-brand-100">
                 <p className="text-brand-700 font-medium">Accumulated Tokens</p>
-                <p className="text-5xl font-bold text-brand-900 mt-2">{earningsTokens}</p>
+                <p className="text-5xl font-bold text-brand-900 mt-2">{earningsTokens.toFixed(2)}</p>
                 <p className="text-brand-600 mt-4 text-sm">Estimated Payout: <span className="font-bold">${estimatedUsd.toFixed(2)}</span></p>
                 <button
                   type="button"
