@@ -198,7 +198,7 @@ function TokenManager({ patient, onTokensUpdated }) {
 
       <div className="text-center mb-6">
         <div className={`inline-flex items-center px-4 py-2 rounded-2xl ${tokenStatus.bg}`}>
-          <span className={`text-2xl font-bold ${tokenStatus.color}`}>{tokens}</span>
+          <span className={`text-2xl font-bold ${tokenStatus.color}`}>{Number(tokens || 0).toFixed(2)}</span>
           <span className={`ml-2 text-sm font-medium ${tokenStatus.color}`}>tokens</span>
         </div>
         <p className="text-sm text-slate-600 mt-2 capitalize">{tokenStatus.status} balance</p>
