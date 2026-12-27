@@ -15,6 +15,8 @@ import DoctorSpecialtyReferralPanel from '../components/DoctorSpecialtyReferralP
 import SpecialtyReferralInbox from '../components/SpecialtyReferralInbox'
 import DoctorPatientNotes from '../components/DoctorPatientNotes'
 import DoctorAvailabilityManager from '../components/DoctorAvailabilityManager'
+import AdvancedHealthOS from './AdvancedHealthOS'
+import ClinicalSafetyOS from './ClinicalSafetyOS'
 import { PortalArtBanner } from '../components/TelehealthArt'
 import { getSpecialtyInfo } from '../lib/specialtyRegistry'
 import { apiFetch, readApiJson } from '../lib/apiFetch'
@@ -1043,6 +1045,8 @@ function AdminDashboard({ doctor, onLogout }) {
                       ['prescription', 'Prescription'],
                       ['labs', 'Lab request'],
                       ['record', 'Full record'],
+                      ['health-passport', 'Health Passport'],
+                      ['clinical-safety', 'Clinical Safety'],
                       ['referral', 'Refer specialty'],
                     ].map(([panel, label]) => (
                       <button
@@ -1081,6 +1085,22 @@ function AdminDashboard({ doctor, onLogout }) {
                 )}
                 {activeConsultTool === 'record' && (
                   <PatientRecordReview initialPatientId={selectedConsultationPatient.id} autoLoad />
+                )}
+                {activeConsultTool === 'health-passport' && (
+                  <AdvancedHealthOS
+                    sessionOverride={{ role: 'doctor', user: doctor }}
+                    patientIdOverride={selectedConsultationPatient.id}
+                    consultationIdOverride={selectedConsultation.id}
+                    embedded
+                  />
+                )}
+                {activeConsultTool === 'clinical-safety' && (
+                  <ClinicalSafetyOS
+                    sessionOverride={{ role: 'doctor', user: doctor }}
+                    patientIdOverride={selectedConsultationPatient.id}
+                    consultationIdOverride={selectedConsultation.id}
+                    embedded
+                  />
                 )}
               </div>
             </div>
