@@ -1,4 +1,4 @@
-import { clean, db, jsonError, makeId, tryAudit } from '../_healthCore.js'
+import { clean, db, jsonError, makeId, tryAudit, authorizePatientAccess } from '../_healthCore.js'
 
 const CONSENT_TYPES = ['telehealth_consultation', 'medical_data_processing', 'ai_assistance', 'file_sharing', 'emergency_contact']
 
@@ -9,6 +9,8 @@ export default async function handler(req, res) {
   if (req.method === 'GET') {
     const patientId = clean(req.query?.patientId, 160)
     if (!patientId) return jsonError(res, 400, 'patientId is required.')
+    const access = await authorizePatientAccess(supabase, req, patientId, { patientOnly: true })
+    if (!access.ok) return jsonError(res, access.status, access.error)
     const { data, error } = await supabase
       .from('patient_consents')
       .select('*')
@@ -22,9 +24,11 @@ export default async function handler(req, res) {
     const body = req.body || {}
     const patientId = clean(body.patientId, 160)
     if (!patientId) return jsonError(res, 400, 'patientId is required.')
+    const access = await authorizePatientAccess(supabase, req, patientId, { patientOnly: true })
+    if (!access.ok) return jsonError(res, access.status, access.error)
     const source = clean(body.source, 80) || 'health_os'
-    const actorType = clean(body.actorType, 40) || 'patient'
-    const actorId = clean(body.actorId, 160) || patientId
+    const actorType = access.actor.type
+    const actorId = access.actor.id
     const consentVersion = clean(body.consentVersion, 80) || 'phase1-v1'
     const submitted = Array.isArray(body.consents) ? body.consents : []
     const rows = submitted
