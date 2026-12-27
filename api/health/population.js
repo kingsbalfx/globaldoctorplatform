@@ -42,7 +42,7 @@ export default async function handler(req, res) {
         readRows(supabase, 'gd_patient_data_requests', (q) => q.eq('patient_id', patientId)),
         readRows(supabase, 'gd_consent_history', (q) => q.eq('patient_id', patientId)),
         readRows(supabase, 'gd_file_access_events', (q) => q.eq('patient_id', patientId)),
-        readRows(supabase, TABLES.campaigns, (q) => q.eq('status', 'active')),
+        readRows(supabase, TABLES.campaigns, (q) => q.eq('status', 'active').in('target_audience', ['general_public', 'patients']).or(`scheduled_at.is.null,scheduled_at.lte.${new Date().toISOString()}`)),
       ])
       const failed = [requests, consents, fileLogs, campaigns].filter((x) => x.error)
       return res.json({
@@ -56,14 +56,24 @@ export default async function handler(req, res) {
     }
 
     if (actor.type === 'doctor') {
-      const [programs, tasks, campaigns, stock, metrics] = await Promise.all([
+      const [programs, tasks, campaigns] = await Promise.all([
         readRows(supabase, TABLES.programs, (q) => q.in('status', ['active', 'planned'])),
         readRows(supabase, TABLES.tasks, (q) => q.eq('assigned_to', actor.id)),
-        readRows(supabase, TABLES.campaigns, (q) => q.eq('status', 'active')),
-        readRows(supabase, TABLES.stock),
-        readRows(supabase, TABLES.metrics),
+        readRows(supabase, TABLES.campaigns, (q) => q.eq('status', 'active').in('target_audience', ['general_public', 'doctors']).or(`scheduled_at.is.null,scheduled_at.lte.${new Date().toISOString()}`)),
       ])
+      // Inventory and facility metrics are only visible when the signed-in doctor
+      // has an explicit facility scope in an assigned operational task. Never
+      // return global stock as a convenience fallback.
+      const facilityIds = [...new Set((tasks.data || []).map((task) => clean(task.assigned_facility, 160)).filter(Boolean))]
+      const [stock, metrics] = facilityIds.length
+        ? await Promise.all([
+          readRows(supabase, TABLES.stock, (q) => q.in('facility_id', facilityIds)),
+          readRows(supabase, TABLES.metrics, (q) => q.in('facility_id', facilityIds)),
+        ])
+        : [{ data: [], error: null }, { data: [], error: null }]
       const failed = [programs, tasks, campaigns, stock, metrics].filter((x) => x.error)
+      const warnings = failed.map((x) => x.error)
+      if (!facilityIds.length) warnings.push('Facility stock and metrics are hidden until an authorised facility assignment is configured.')
       return res.json({
         role: 'doctor',
         programs: programs.data,
@@ -71,7 +81,7 @@ export default async function handler(req, res) {
         campaigns: campaigns.data,
         stock: stock.data,
         metrics: metrics.data,
-        warnings: failed.map((x) => x.error),
+        warnings,
       })
     }
 
