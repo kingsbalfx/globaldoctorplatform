@@ -1756,6 +1756,10 @@ BEGIN
     RAISE EXCEPTION 'Invalid AI review decision.';
   END IF;
 
+  IF p_decision = 'approved' AND NOT public.gd_patient_has_ai_consent(p_patient_id) THEN
+    RAISE EXCEPTION 'Current patient consent is required before publishing an AI-assisted summary.';
+  END IF;
+
   UPDATE public.gd_staff_summaries
   SET status = p_decision,
       reviewer_type = 'doctor_reviewed',
@@ -1805,6 +1809,7 @@ GRANT EXECUTE ON FUNCTION public.gd_update_population_task_status(TEXT, TEXT, TE
 GRANT EXECUTE ON FUNCTION public.gd_create_patient_ai_intake_bundle(JSONB, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION public.gd_create_doctor_ai_summary_bundle(JSONB, JSONB, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION public.gd_review_ai_summary_with_event(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB) TO service_role;
+
 
 -- Phase 2 critical lab results create a Phase 4 urgent follow-up task atomically.
 CREATE OR REPLACE FUNCTION public.gd_create_lab_result_bundle(
@@ -1922,5 +1927,91 @@ REVOKE ALL ON FUNCTION public.gd_acknowledge_lab_result_bundle(TEXT, TEXT, TEXT,
 GRANT EXECUTE ON FUNCTION public.gd_create_lab_result_bundle(JSONB, JSONB, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION public.gd_acknowledge_lab_result_bundle(TEXT, TEXT, TEXT, TEXT, JSONB) TO service_role;
 
+
+-- Phase 2 medication order, items, safety checks and Passport event commit atomically.
+CREATE OR REPLACE FUNCTION public.gd_create_medication_order_bundle(
+  p_order JSONB,
+  p_items JSONB,
+  p_checks JSONB,
+  p_passport_event JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $gdc_medication$
+DECLARE
+  v_order public.medication_orders%ROWTYPE;
+  v_items JSONB;
+  v_checks JSONB;
+BEGIN
+  IF p_order IS NULL OR jsonb_typeof(p_order) <> 'object'
+     OR jsonb_typeof(COALESCE(p_items, '[]'::jsonb)) <> 'array'
+     OR jsonb_typeof(COALESCE(p_checks, '[]'::jsonb)) <> 'array'
+     OR jsonb_array_length(COALESCE(p_items, '[]'::jsonb)) = 0 THEN
+    RAISE EXCEPTION 'Medication order, items and safety checks are required.';
+  END IF;
+
+  INSERT INTO public.medication_orders
+  SELECT * FROM jsonb_populate_record(NULL::public.medication_orders, p_order)
+  RETURNING * INTO v_order;
+
+  INSERT INTO public.medication_order_items
+  SELECT * FROM jsonb_populate_recordset(NULL::public.medication_order_items, p_items);
+
+  IF jsonb_array_length(COALESCE(p_checks, '[]'::jsonb)) > 0 THEN
+    INSERT INTO public.medication_order_checks
+    SELECT * FROM jsonb_populate_recordset(NULL::public.medication_order_checks, p_checks);
+  END IF;
+
+  INSERT INTO public.health_passport_events
+  SELECT * FROM jsonb_populate_record(NULL::public.health_passport_events, p_passport_event);
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(i) ORDER BY i.created_at), '[]'::jsonb)
+  INTO v_items
+  FROM public.medication_order_items i
+  WHERE i.order_id = v_order.id;
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.created_at), '[]'::jsonb)
+  INTO v_checks
+  FROM public.medication_order_checks c
+  WHERE c.order_id = v_order.id;
+
+  RETURN jsonb_build_object(
+    'medicationOrder', to_jsonb(v_order),
+    'items', COALESCE(v_items, '[]'::jsonb),
+    'safetyChecks', COALESCE(v_checks, '[]'::jsonb)
+  );
+END;
+$gdc_medication$;
+
+-- Phase 2 consultation summary and Health Passport event commit atomically.
+CREATE OR REPLACE FUNCTION public.gd_create_consultation_summary_bundle(
+  p_summary JSONB,
+  p_passport_event JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $gdc_consultation$
+DECLARE
+  v_summary public.consultation_summaries%ROWTYPE;
+BEGIN
+  INSERT INTO public.consultation_summaries
+  SELECT * FROM jsonb_populate_record(NULL::public.consultation_summaries, p_summary)
+  RETURNING * INTO v_summary;
+
+  INSERT INTO public.health_passport_events
+  SELECT * FROM jsonb_populate_record(NULL::public.health_passport_events, p_passport_event);
+
+  RETURN jsonb_build_object('summary', to_jsonb(v_summary));
+END;
+$gdc_consultation$;
+
+REVOKE ALL ON FUNCTION public.gd_create_medication_order_bundle(JSONB, JSONB, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.gd_create_consultation_summary_bundle(JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.gd_create_medication_order_bundle(JSONB, JSONB, JSONB, JSONB) TO service_role;
+GRANT EXECUTE ON FUNCTION public.gd_create_consultation_summary_bundle(JSONB, JSONB) TO service_role;
 
 NOTIFY pgrst, 'reload schema';
