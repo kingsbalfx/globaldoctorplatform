@@ -4,7 +4,8 @@ async function attachTasks(supabase, plans) {
   const rows = Array.isArray(plans) ? plans : []
   if (!rows.length) return rows
   const ids = rows.map((plan) => plan.id).filter(Boolean)
-  const { data, error } = await supabase.from('care_plan_tasks').select('*').in('care_plan_id', ids).order('created_at', { ascending: true })
+  const { data, error } = await supabase.from('care_plan_tasks')
+    .select('*').in('care_plan_id', ids).order('created_at', { ascending: true })
   if (error) return rows.map((plan) => ({ ...plan, tasks: [], task_error: error.message }))
   const grouped = (data || []).reduce((acc, task) => {
     if (!acc[task.care_plan_id]) acc[task.care_plan_id] = []
@@ -23,6 +24,39 @@ export default async function handler(req, res) {
     if (!patientId) return jsonError(res, 400, 'patientId is required.')
     const access = await authorizePatientAccess(supabase, req, patientId)
     if (!access.ok) return jsonError(res, access.status, access.error)
+    const { data, error } = await supabase.from('patient_care_plans')
+      .select('*').eq('patient_id', patientId).order('created_at', { ascending: false }).limit(50)
+    if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
+    return res.json({ carePlans: await attachTasks(supabase, data || []) })
+  }
+
+  if (req.method === 'POST') {
+    const body = req.body || {}
+    const patientId = clean(body.patientId, 160)
+    const title = clean(body.title, 220)
+    if (!patientId || !title) return jsonError(res, 400, 'patientId and title are required.')
+    const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
+    if (!access.ok) return jsonError(res, access.status, access.error)
+
+    const now = new Date().toISOString()
+    const plan = {
+      id: makeId('careplan'),
+      patient_id: patientId,
+      doctor_id: access.actor.id,
+      consultation_id: clean(body.consultationId, 160) || null,
+      title,
+      diagnosis: clean(body.diagnosis, 500) || null,
+      goals: clean(body.goals, 3000) || null,
+      instructions: clean(body.instructions, 6000) || null,
+      red_flags: clean(body.redFlags, 3000) || null,
+      follow_up_date: body.followUpDate || null,
+      status: clean(body.status, 40) || 'active',
+      created_by_type: access.actor.type,
+      created_by_id: access.actor.id,
+      created_at: now,
+      updated_at: now,
+    }
+
     const tasks = (Array.isArray(body.tasks) ? body.tasks : []).map((task) => ({
       id: makeId('task'),
       care_plan_id: plan.id,
@@ -69,15 +103,15 @@ export default async function handler(req, res) {
       created_at: now,
     }
 
-    // One database function commits the plan, both task representations, and the
-    // Health Passport event together. There can be no half-created care plan.
+    // All four records are committed together or rolled back together.
     const { data: bundle, error } = await supabase.rpc('gd_create_care_plan_bundle', {
       p_plan: plan,
       p_tasks: tasks,
       p_population_tasks: populationTasks,
       p_passport_event: passportEvent,
     })
-    if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run the latest server/phase1-to-phase5-hardening.sql migration.' })
+    if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase1-to-phase5-hardening.sql in Supabase.' })
+
     const savedPlan = bundle?.carePlan || plan
     const savedTasks = Array.isArray(bundle?.tasks) ? bundle.tasks : tasks
     const populationTaskCount = Number(bundle?.populationTaskCount || 0)
@@ -89,10 +123,15 @@ export default async function handler(req, res) {
       resourceType: 'patient_care_plans',
       resourceId: plan.id,
       riskLevel: 'medium',
-      metadata: { patientId, diagnosis: plan.diagnosis },
+      metadata: { patientId, diagnosis: plan.diagnosis, taskCount: savedTasks.length },
     })
 
-    return res.status(201).json({ carePlan: { ...savedPlan, tasks: savedTasks }, populationTaskCount, taskWarning: null, message: 'Care plan and linked follow-up tasks created atomically.' })
+    return res.status(201).json({
+      carePlan: { ...savedPlan, tasks: savedTasks },
+      populationTaskCount,
+      taskWarning: null,
+      message: 'Care plan and linked follow-up tasks created atomically.',
+    })
   }
 
   res.setHeader('Allow', 'GET, POST')
