@@ -1489,6 +1489,20 @@ BEGIN
 END;
 $gdc_rls$;
 
+-- Legacy views must run with the caller's privileges and respect base-table RLS.
+ALTER VIEW public.consultation_ng SET (security_invoker = true);
+ALTER VIEW public.vital_parameters_summary SET (security_invoker = true);
+REVOKE ALL ON TABLE public.consultation_ng FROM anon, authenticated;
+REVOKE ALL ON TABLE public.vital_parameters_summary FROM anon, authenticated;
+GRANT SELECT ON TABLE public.consultation_ng, public.vital_parameters_summary TO service_role;
+
+-- Pin existing utility-function lookup paths; check_password also needs pgcrypto's extensions schema.
+ALTER FUNCTION public.check_password(TEXT, TEXT) SET search_path = pg_catalog, public, extensions;
+ALTER FUNCTION public.set_updated_at() SET search_path = pg_catalog, public, extensions;
+ALTER FUNCTION public.update_health_os_updated_at() SET search_path = pg_catalog, public, extensions;
+ALTER FUNCTION public.update_phase3_updated_at() SET search_path = pg_catalog, public, extensions;
+
+
 -- Keep consent state and its patient-visible history in one transaction.
 CREATE OR REPLACE FUNCTION public.gd_record_patient_consents(
   p_consents JSONB,

@@ -28,7 +28,7 @@ For an existing database that has already run the consolidated Phase 1–5 migra
 
 This is additive and re-runnable. It enables RLS and revokes direct anon/authenticated table access for Phase 1–5 clinical, Health Passport, AI-review, population-health and audit tables. The service-role APIs remain the write/read path for those records. The privileged server APIs use the service-role key. Do not apply this migration until all Phase 1–5 base tables exist.
 
-After the migration, verify the functions are visible in Supabase and test through the application:
+Before the migration, confirm the existing target tables and columns match the live project. The migration also changes the two legacy summary views to invoker-security, revokes direct browser access to them, and pins old utility function search paths. After the migration, verify the functions are visible in Supabase and test through the application:
 - `gd_patient_has_ai_consent`
 - `gd_record_patient_consents`
 - `gd_create_care_plan_bundle`

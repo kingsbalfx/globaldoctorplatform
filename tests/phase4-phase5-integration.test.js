@@ -158,6 +158,11 @@ test('hardening migration secures Phase 1-3 tables and grants transaction functi
   }
   assert.match(hardeningSql, /REVOKE ALL ON TABLE public\.%I FROM anon, authenticated/)
   assert.match(hardeningSql, /GRANT ALL ON TABLE public\.%I TO service_role/)
+  assert.match(hardeningSql, /ALTER VIEW public\.consultation_ng SET \(security_invoker = true\)/)
+  assert.match(hardeningSql, /ALTER VIEW public\.vital_parameters_summary SET \(security_invoker = true\)/)
+  assert.match(hardeningSql, /REVOKE ALL ON TABLE public\.consultation_ng FROM anon, authenticated/)
+  assert.match(hardeningSql, /SET search_path = pg_catalog, public, extensions/)
+
   assert.match(hardeningSql, /gd_create_care_plan_bundle/)
   assert.match(hardeningSql, /gd_update_population_task_status/)
   assert.match(hardeningSql, /gd_create_doctor_ai_summary_bundle/)
