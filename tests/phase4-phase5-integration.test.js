@@ -19,6 +19,13 @@ const healthPassportUi = read('../src/pages/AdvancedHealthOS.jsx')
 const carePlanApi = read('../api/health/care-plan.js')
 const clinicalSafetyUi = read('../src/pages/ClinicalSafetyOS.jsx')
 const clinicalApi = read('../api/clinical/medication-orders.js')
+const hardeningSql = read('../server/phase1-to-phase5-hardening.sql')
+const healthCore = read('../api/_healthCore.js')
+const consentUi = read('../src/pages/AdvancedHealthOS.jsx')
+const consentApi = read('../api/health/consent.js')
+const clinicalSafetyUi = read('../src/pages/ClinicalSafetyOS.jsx')
+const assistant = read('../src/components/ai/HumanoidAssistant.jsx')
+const populationNavigation = read('../src/pages/PopulationHealthOS.jsx')
 
 test('Vercel Express entry mounts the Health Passport, Clinical Safety, Phase 4 and Phase 5 APIs', () => {
   assert.match(server, /app\.all\('\/api\/health\/passport', healthPassportHandler\)/)
@@ -81,13 +88,14 @@ test('Phase 4 is backed by persistent programme, task, campaign, stock and aggre
 })
 
 test('Phase 1 care-plan tasks flow into the Phase 4 doctor follow-up queue', () => {
-  assert.match(carePlanApi, /from\('care_plan_tasks'\)/)
-  assert.match(carePlanApi, /from\('gd_population_tasks'\)/)
+  assert.match(carePlanApi, /rpc\('gd_create_care_plan_bundle'/)
+  assert.match(carePlanApi, /p_tasks: tasks/)
+  assert.match(carePlanApi, /p_population_tasks: populationTasks/)
   assert.match(carePlanApi, /assigned_to: access\.actor\.id/)
   assert.match(carePlanApi, /carePlanId: plan\.id/)
   assert.match(healthPassportUi, /follow-up task\(s\) added to Population Health/)
   assert.match(populationApi, /carePlanTaskId = clean\(data\.metadata\?\.carePlanTaskId/)
-  assert.match(populationApi, /completed: status === 'completed'/)
+  assert.match(populationApi, /rpc\('gd_update_population_task_status'/)
   assert.match(populationApi, /carePlanSyncWarning/)
   assert.match(populationUi, /originating Phase 1 care-plan task could not be synchronised/)
 })
@@ -122,8 +130,9 @@ test('only doctor-approved AI summaries are published in the patient Health Pass
 })
 
 test('AI approval atomically updates the summary and safety review through a restricted database function', () => {
-  assert.match(aiApi, /rpc\('gd_review_ai_summary'/)
+  assert.match(aiApi, /rpc\('gd_review_ai_summary_with_event'/)
   assert.match(phase5Sql, /CREATE OR REPLACE FUNCTION public\.gd_review_ai_summary/)
+  assert.match(hardeningSql, /CREATE OR REPLACE FUNCTION public\.gd_review_ai_summary_with_event/)
   assert.match(phase5Sql, /UPDATE public\.gd_staff_summaries/)
   assert.match(phase5Sql, /UPDATE public\.gd_safety_reviews/)
   assert.match(phase5Sql, /RAISE EXCEPTION 'Safety-review record is missing; AI review was rolled back\.'/)
@@ -131,6 +140,55 @@ test('AI approval atomically updates the summary and safety review through a res
   assert.match(phase5Sql, /GRANT EXECUTE ON FUNCTION public\.gd_review_ai_summary.* TO service_role/)
   assert.match(phase5Sql, /AS \$gdc_ai_review\$/)
   assert.match(phase5Sql, /\$gdc_ai_review\$;/)
+})
+
+test('hardening migration secures Phase 1-3 tables and grants transaction functions only to service_role', () => {
+  for (const table of [
+    'patient_consents', 'clinical_triage_events', 'patient_care_plans', 'care_plan_tasks',
+    'clinical_soap_notes', 'health_passport_events', 'advanced_audit_events',
+    'medication_orders', 'medication_order_items', 'medication_order_checks',
+    'order_verifications', 'lab_results', 'consultation_summaries',
+    'phc_patients', 'facility_queue_entries', 'facility_referrals',
+    'pharmacy_dispense_records', 'lab_workflow_orders',
+  ]) {
+    assert.match(hardeningSql, new RegExp('ALTER TABLE public\\.' + table + ' ENABLE ROW LEVEL SECURITY|%I ENABLE ROW LEVEL SECURITY'))
+  }
+  assert.match(hardeningSql, /REVOKE ALL ON TABLE public\.%I FROM anon, authenticated/)
+  assert.match(hardeningSql, /GRANT ALL ON TABLE public\.%I TO service_role/)
+  assert.match(hardeningSql, /gd_create_care_plan_bundle/)
+  assert.match(hardeningSql, /gd_update_population_task_status/)
+  assert.match(hardeningSql, /gd_create_doctor_ai_summary_bundle/)
+  assert.match(hardeningSql, /gd_record_patient_consents/)
+})
+
+test('privileged APIs require server-only Supabase service-role credentials', () => {
+  assert.match(healthCore, /const key = process\.env\.SUPABASE_SERVICE_ROLE_KEY/)
+  assert.doesNotMatch(healthCore, /SUPABASE_ANON_KEY \\|\\| process\.env\.VITE_SUPABASE_KEY/)
+  assert.match(server, /const supabaseServiceKey = process\.env\.SUPABASE_SERVICE_ROLE_KEY/)
+  assert.match(server, /SUPABASE_SERVICE_ROLE_KEY/)
+})
+
+test('patient consent is opt-in, loads the latest saved state, and writes consent plus history atomically', () => {
+  assert.match(consentUi, /consentItems\.map\(\(item\) => \[item\.type, false\]\)/)
+  assert.match(consentUi, /setConsents\(Object\.fromEntries\(consentItems\.map/)
+  assert.match(consentApi, /rpc\('gd_record_patient_consents'/)
+  assert.match(hardeningSql, /INSERT INTO public\.patient_consents/)
+  assert.match(hardeningSql, /INSERT INTO public\.gd_consent_history/)
+})
+
+test('critical lab results remain flagged until a doctor acknowledges them with a clinical note', () => {
+  assert.match(clinicalApi, /critical_pending_acknowledgement/)
+  assert.match(clinicalApi, /req\.method === 'PATCH'/)
+  assert.match(clinicalApi, /acknowledgementNote\.length < 10/)
+  assert.match(clinicalApi, /critical_lab_result_acknowledged/)
+  assert.match(clinicalSafetyUi, /Acknowledge reviewed/)
+  assert.match(clinicalSafetyUi, /acknowledgement does not resolve the abnormality/i)
+})
+
+test('Phase 5 navigation opens clinical AI mode and Phase 4 exposes shared phase navigation', () => {
+  assert.match(phaseNavigation, /assistant=clinical/)
+  assert.match(assistant, /initialAssistantMode/)
+  assert.match(populationNavigation, /HealthPhaseNavigation activePhase=\{4\}/)
 })
 
 test('the consolidated migration contains Phase 4 and Phase 5 reviewer workflow schema', () => {
