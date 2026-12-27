@@ -304,8 +304,10 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     let recordPayload = null
     const sessionActor = readClinicalActor(portal)
     const clinicalActor = clinicalChat ? sessionActor : null
+    const requestActor = (clinicalChat || healthChat) ? sessionActor : null
     try {
       if (clinicalChat && !clinicalActor) throw new Error('Sign in with your registered patient or doctor account to use Advanced Clinical AI.')
+      if (healthChat && portal === 'patient' && !requestActor) throw new Error('Sign in to your patient account before using Health AI.')
       const moduleName = clinicalChat ? 'clinical-assistant' : healthChat ? 'health-assistant' : 'assistant'
       const response = await fetch('/api/support/tickets?module=' + moduleName, {
         method: 'POST',
@@ -316,7 +318,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
           language: languageLabels[assistantLanguage] || 'English',
           caseId: supportCase?.caseId || '',
           history: (assistantIdentityReady ? messages : []).slice(-6).map((item) => ({ role: item.role, text: item.text })),
-          ...(clinicalActor || {}),
+          ...(requestActor || {}),
         }),
       })
       const data = await response.json().catch(() => ({}))
