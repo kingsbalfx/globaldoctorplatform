@@ -177,6 +177,10 @@ test('patient consent is opt-in, loads the latest saved state, and writes consen
 
 test('critical lab results remain flagged until a doctor acknowledges them with a clinical note', () => {
   assert.match(clinicalApi, /critical_pending_acknowledgement/)
+  assert.match(clinicalApi, /rpc\('gd_create_lab_result_bundle'/)
+  assert.match(clinicalApi, /rpc\('gd_acknowledge_lab_result_bundle'/)
+  assert.match(hardeningSql, /gd_create_lab_result_bundle/)
+  assert.match(hardeningSql, /gd_acknowledge_lab_result_bundle/)
   assert.match(clinicalApi, /req\.method === 'PATCH'/)
   assert.match(clinicalApi, /acknowledgementNote\.length < 10/)
   assert.match(clinicalApi, /critical_lab_result_acknowledged/)
