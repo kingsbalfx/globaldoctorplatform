@@ -25,15 +25,6 @@ export default function HealthPhaseNavigation({ activePhase, sessionRole = '' })
           </a>
         ))}
         <a
-          href="/population-health"
-          aria-current={activePhase === 4 ? 'page' : undefined}
-          className={`min-w-[190px] shrink-0 rounded-2xl border px-4 py-3 transition ${activePhase === 4 ? 'border-brand-700 bg-brand-700 text-white shadow-md' : 'border-slate-200 bg-white text-slate-700 hover:border-brand-300 hover:bg-brand-50'}`}
-        >
-          <span className="block text-[10px] font-black uppercase tracking-[0.16em]">Phase 04</span>
-          <span className="mt-1 block text-sm font-black">Population Health</span>
-          <span className="mt-1 block text-xs">{sessionRole === 'patient' ? 'Data rights and public campaigns' : sessionRole === 'doctor' ? 'Assigned programmes and follow-up tasks' : 'Population programmes and governance'}</span>
-        </a>
-        <a
           href={canOpenAi ? aiHref : undefined}
           aria-disabled={!canOpenAi}
           className={`min-w-[190px] shrink-0 rounded-2xl border px-4 py-3 transition ${canOpenAi ? 'border-slate-200 bg-white text-slate-700 hover:border-brand-300 hover:bg-brand-50' : 'cursor-not-allowed border-dashed border-slate-300 bg-slate-50 text-slate-400'}`}
