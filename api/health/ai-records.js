@@ -17,11 +17,8 @@ export default async function handler(req, res) {
 
   if (req.method === 'GET') {
     if (actor.type === 'patient') {
-      const [intakes, errorCheck] = await Promise.all([
-        supabase.from('gd_assistant_intakes').select('id,language_name,summary_text,routing_note,safety_notice,status,created_at')
-          .eq('patient_id', actor.id).order('created_at', { ascending: false }).limit(50),
-        Promise.resolve(null),
-      ])
+      const intakes = await supabase.from('gd_assistant_intakes').select('id,language_name,summary_text,routing_note,safety_notice,status,created_at')
+        .eq('patient_id', actor.id).order('created_at', { ascending: false }).limit(50)
       if (intakes.error) return jsonError(res, 500, intakes.error.message, { migrationRequired: 'Run server/phase5-ai-upgrade.sql in Supabase.' })
       return res.json({ intakes: intakes.data || [] })
     }
