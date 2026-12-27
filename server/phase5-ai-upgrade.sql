@@ -107,6 +107,12 @@ CREATE INDEX IF NOT EXISTS idx_gd_support_summaries_request ON public.gd_support
 CREATE INDEX IF NOT EXISTS idx_gd_safety_reviews_user ON public.gd_safety_reviews(user_id, user_type, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_gd_safety_reviews_patient ON public.gd_safety_reviews(patient_id, created_at DESC);
 
+-- Independent workflow fields for doctor review of AI-generated clinical drafts.
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS reviewer_note TEXT;
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS staff_summary_id TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_gd_safety_reviews_summary ON public.gd_safety_reviews(staff_summary_id);
+
 ALTER TABLE public.gd_assistant_intakes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gd_staff_summaries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gd_support_summaries ENABLE ROW LEVEL SECURITY;
