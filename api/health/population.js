@@ -145,8 +145,20 @@ export default async function handler(req, res) {
       }).eq('id', taskId).eq('assigned_to', actor.id).select('*').maybeSingle()
       if (error) return jsonError(res, 500, error.message)
       if (!data) return jsonError(res, 404, 'Assigned task not found.')
-      await tryAudit(supabase, { actorId: actor.id, actorType: 'doctor', action: 'population_task_updated', resourceType: TABLES.tasks, resourceId: taskId, riskLevel: 'low', metadata: { status } })
-      return res.json({ task: data, message: 'Assigned task updated.' })
+
+      // Keep the Phase 1 care-plan task in sync with its Phase 4 operational task.
+      let carePlanSyncWarning = null
+      const carePlanTaskId = clean(data.metadata?.carePlanTaskId, 160)
+      if (carePlanTaskId) {
+        const sync = await supabase.from('care_plan_tasks').update({
+          completed: status === 'completed',
+          completed_at: status === 'completed' ? now : null,
+        }).eq('id', carePlanTaskId).eq('patient_id', data.patient_id)
+        if (sync.error) carePlanSyncWarning = sync.error.message
+      }
+
+      await tryAudit(supabase, { actorId: actor.id, actorType: 'doctor', action: 'population_task_updated', resourceType: TABLES.tasks, resourceId: taskId, riskLevel: 'low', metadata: { status, carePlanTaskId } })
+      return res.json({ task: data, carePlanSyncWarning, message: 'Assigned task updated.' })
     }
 
     if (module === 'program') {
