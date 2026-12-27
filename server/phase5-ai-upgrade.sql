@@ -118,4 +118,59 @@ ALTER TABLE public.gd_staff_summaries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gd_support_summaries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gd_safety_reviews ENABLE ROW LEVEL SECURITY;
 
+
+-- Atomically commit the doctor decision to both the AI summary and its safety-review record.
+CREATE OR REPLACE FUNCTION public.gd_review_ai_summary(
+  p_summary_id TEXT,
+  p_patient_id TEXT,
+  p_decision TEXT,
+  p_reviewer_id TEXT,
+  p_reviewer_note TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $
+DECLARE
+  v_summary public.gd_staff_summaries%ROWTYPE;
+BEGIN
+  IF p_decision NOT IN ('approved', 'rejected', 'needs_revision') THEN
+    RAISE EXCEPTION 'Invalid AI review decision.';
+  END IF;
+
+  UPDATE public.gd_staff_summaries
+  SET status = p_decision,
+      reviewer_type = 'doctor_reviewed',
+      reviewer_note = NULLIF(p_reviewer_note, ''),
+      reviewed_by = p_reviewer_id,
+      reviewed_at = NOW()
+  WHERE id = p_summary_id
+    AND patient_id = p_patient_id
+    AND status = 'pending_human_review'
+  RETURNING * INTO v_summary;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'AI clinical draft was not found or was already reviewed.';
+  END IF;
+
+  UPDATE public.gd_safety_reviews
+  SET review_result = p_decision,
+      reviewer_note = COALESCE(NULLIF(p_reviewer_note, ''), 'Doctor reviewed the AI-assisted clinical draft.'),
+      reviewed_by = p_reviewer_id,
+      reviewed_at = NOW()
+  WHERE staff_summary_id = p_summary_id
+    AND patient_id = p_patient_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Safety-review record is missing; AI review was rolled back.';
+  END IF;
+
+  RETURN to_jsonb(v_summary);
+END;
+$;
+
+REVOKE ALL ON FUNCTION public.gd_review_ai_summary(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.gd_review_ai_summary(TEXT, TEXT, TEXT, TEXT, TEXT) TO service_role;
+
 NOTIFY pgrst, 'reload schema';
