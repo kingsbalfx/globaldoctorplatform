@@ -163,7 +163,8 @@ test('hardening migration secures Phase 1-3 tables and grants transaction functi
 
 test('privileged APIs require server-only Supabase service-role credentials', () => {
   assert.match(healthCore, /const key = process\.env\.SUPABASE_SERVICE_ROLE_KEY/)
-  assert.doesNotMatch(healthCore, /SUPABASE_ANON_KEY \\|\\| process\.env\.VITE_SUPABASE_KEY/)
+  assert.doesNotMatch(healthCore, /SUPABASE_ANON_KEY/)
+  assert.doesNotMatch(healthCore, /VITE_SUPABASE_KEY/)
   assert.match(server, /const supabaseServiceKey = process\.env\.SUPABASE_SERVICE_ROLE_KEY/)
   assert.match(server, /SUPABASE_SERVICE_ROLE_KEY/)
 })
