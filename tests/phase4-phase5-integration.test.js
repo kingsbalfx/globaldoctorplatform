@@ -165,6 +165,7 @@ test('hardening migration secures Phase 1-3 tables and grants transaction functi
 
 test('privileged APIs require server-only Supabase service-role credentials', () => {
   assert.match(healthCore, /const key = process\.env\.SUPABASE_SERVICE_ROLE_KEY/)
+  assert.match(healthCore, /assigned_to', doctorId\)\.eq\('patient_id', patientId/)
   assert.doesNotMatch(healthCore, /SUPABASE_ANON_KEY/)
   assert.doesNotMatch(healthCore, /VITE_SUPABASE_KEY/)
   assert.match(server, /const supabaseServiceKey = process\.env\.SUPABASE_SERVICE_ROLE_KEY/)
@@ -175,6 +176,7 @@ test('patient consent is opt-in, loads the latest saved state, and writes consen
   assert.match(consentUi, /consentItems\.map\(\(item\) => \[item\.type, false\]\)/)
   assert.match(consentUi, /setConsents\(Object\.fromEntries\(consentItems\.map/)
   assert.match(consentApi, /rpc\('gd_record_patient_consents'/)
+  assert.match(consentApi, /given: item\.given === true \|\| item\.consent_given === true/)
   assert.match(hardeningSql, /INSERT INTO public\.patient_consents/)
   assert.match(hardeningSql, /INSERT INTO public\.gd_consent_history/)
 })
