@@ -193,9 +193,45 @@ async function createLabResult(supabase, body, req, res) {
   if (!access.ok) return jsonError(res, access.status, access.error)
   const now = new Date().toISOString()
   const row = { id: makeId('labres'), patient_id: patientId, doctor_id: access.actor.id, lab_order_id: clean(body.labOrderId, 160) || null, test_name: testName, result_text: clean(body.resultText, 8000) || null, result_value: clean(body.resultValue, 240) || null, unit: clean(body.unit, 120) || null, reference_range: clean(body.referenceRange, 240) || null, abnormal_flag: Boolean(body.abnormalFlag), critical_flag: Boolean(body.criticalFlag), doctor_acknowledged: Boolean(body.doctorAcknowledged), status: body.criticalFlag ? 'critical_pending_acknowledgement' : 'uploaded', uploaded_by_type: clean(body.uploadedByType, 80) || 'facility', uploaded_by_id: clean(body.uploadedById, 160) || null, metadata: body.metadata || {}, created_at: now, updated_at: now }
-  const { data, error } = await supabase.from('lab_results').insert(row).select('*').maybeSingle()
-  if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase2-clinical-safety.sql in Supabase.' })
-  await passportEvent(supabase, patientId, null, row.critical_flag ? 'critical_lab_result' : row.abnormal_flag ? 'abnormal_lab_result' : 'lab_result', row.test_name, row.result_text || 'Lab result uploaded', 'lab_results', row.id)
+  const event = {
+    id: makeId('hpe'),
+    patient_id: patientId,
+    event_type: row.critical_flag ? 'critical_lab_result' : row.abnormal_flag ? 'abnormal_lab_result' : 'lab_result',
+    title: row.critical_flag ? `CRITICAL lab result: ${row.test_name}` : row.abnormal_flag ? `Abnormal lab result: ${row.test_name}` : row.test_name,
+    summary: row.result_text || 'Lab result uploaded',
+    source_table: 'lab_results',
+    source_id: row.id,
+    event_at: now,
+    metadata: { criticalFlag: row.critical_flag, abnormalFlag: row.abnormal_flag },
+    created_at: now,
+  }
+  const populationTask = row.critical_flag ? {
+    id: makeId('poptask'),
+    program_id: null,
+    patient_id: patientId,
+    patient_code: null,
+    assigned_to: access.actor.id,
+    assigned_facility: null,
+    task_type: 'critical_lab_follow_up',
+    title: `Review critical lab result: ${row.test_name}`,
+    details: 'A critical result has been recorded. Review the result, contact/escalate as clinically appropriate, and document the follow-up plan. Acknowledgement alone does not resolve the finding.',
+    priority: 'urgent',
+    due_at: now,
+    status: 'open',
+    completed_at: null,
+    created_by_type: 'doctor',
+    created_by_id: access.actor.id,
+    metadata: { source: 'lab_results', labResultId: row.id, criticalFlag: true },
+    created_at: now,
+    updated_at: now,
+  } : null
+  const { data: bundle, error } = await supabase.rpc('gd_create_lab_result_bundle', {
+    p_lab_result: row,
+    p_passport_event: event,
+    p_population_task: populationTask,
+  })
+  if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run the latest server/phase1-to-phase5-hardening.sql migration.' })
+  const savedLabResult = bundle?.labResult || row
   await tryAudit(supabase, {
     actorId: access.actor.id,
     actorType: 'doctor',
@@ -203,9 +239,13 @@ async function createLabResult(supabase, body, req, res) {
     resourceType: 'lab_results',
     resourceId: row.id,
     riskLevel: row.critical_flag ? 'critical' : row.abnormal_flag ? 'high' : 'medium',
-    metadata: { patientId, testName: row.test_name, criticalFlag: row.critical_flag, abnormalFlag: row.abnormal_flag },
+    metadata: { patientId, testName: row.test_name, criticalFlag: row.critical_flag, abnormalFlag: row.abnormal_flag, followUpTaskId: bundle?.followUpTask?.id || null },
   })
-  return res.status(201).json({ labResult: data || row, message: row.critical_flag ? 'Critical lab result saved and requires clinician acknowledgement.' : 'Lab result saved.' })
+  return res.status(201).json({
+    labResult: savedLabResult,
+    followUpTask: bundle?.followUpTask || null,
+    message: row.critical_flag ? 'Critical lab result saved. An urgent Phase 4 follow-up task is assigned and clinician acknowledgement is required.' : 'Lab result saved.',
+  })
 }
 
 async function createSummary(supabase, body, req, res) {
@@ -333,34 +373,28 @@ async function acknowledgeLabResult(supabase, req, res) {
   }
 
   const now = new Date().toISOString()
-  const metadata = {
-    ...(existing.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}),
-    acknowledgement: {
-      note: acknowledgementNote || 'Reviewed by authorised clinician.',
-      acknowledgedBy: actor.id,
-      acknowledgedAt: now,
-    },
+  const passportEvent = {
+    id: makeId('hpe'),
+    patient_id: patientId,
+    event_type: existing.critical_flag ? 'critical_lab_acknowledged' : 'lab_result_acknowledged',
+    title: existing.critical_flag ? 'Critical lab result acknowledged' : 'Lab result acknowledged',
+    summary: `Dr. review recorded for ${existing.test_name}. Acknowledgement does not itself resolve the clinical finding.`,
+    source_table: 'lab_results',
+    source_id: labResultId,
+    event_at: now,
+    metadata: { acknowledgementNote, reviewerId: actor.id },
+    created_at: now,
   }
-  const { data: updated, error } = await supabase.from('lab_results').update({
-    doctor_acknowledged: true,
-    acknowledged_at: now,
-    status: existing.critical_flag ? 'critical_acknowledged' : 'acknowledged',
-    metadata,
-    updated_at: now,
-  }).eq('id', labResultId).eq('patient_id', patientId).select('*').maybeSingle()
-  if (error) return jsonError(res, 500, error.message)
-  if (!updated) return jsonError(res, 404, 'Lab result could not be updated.')
+  const { data: bundle, error } = await supabase.rpc('gd_acknowledge_lab_result_bundle', {
+    p_lab_result_id: labResultId,
+    p_patient_id: patientId,
+    p_doctor_id: actor.id,
+    p_acknowledgement_note: acknowledgementNote,
+    p_passport_event: passportEvent,
+  })
+  if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run the latest server/phase1-to-phase5-hardening.sql migration.' })
+  const updated = bundle?.labResult || existing
 
-  await passportEvent(
-    supabase,
-    patientId,
-    null,
-    existing.critical_flag ? 'critical_lab_acknowledged' : 'lab_result_acknowledged',
-    existing.critical_flag ? 'Critical lab result acknowledged' : 'Lab result acknowledged',
-    `Dr. review recorded for ${existing.test_name}. Acknowledgement does not itself resolve the clinical finding.`,
-    'lab_results',
-    labResultId,
-  )
   await tryAudit(supabase, {
     actorId: actor.id,
     actorType: 'doctor',
@@ -368,9 +402,9 @@ async function acknowledgeLabResult(supabase, req, res) {
     resourceType: 'lab_results',
     resourceId: labResultId,
     riskLevel: existing.critical_flag ? 'critical' : 'high',
-    metadata: { patientId, acknowledgementNote },
+    metadata: { patientId, acknowledgementNote, followUpTaskCompleted: Boolean(bundle?.followUpTaskCompleted) },
   })
-  return res.json({ labResult: updated, message: 'Clinician acknowledgement recorded. Any required treatment, escalation or repeat testing must be documented separately.' })
+  return res.json({ labResult: updated, followUpTaskCompleted: Boolean(bundle?.followUpTaskCompleted), message: 'Clinician acknowledgement recorded. Any required treatment, escalation or repeat testing must be documented separately.' })
 }
 
 export default async function handler(req, res) {
