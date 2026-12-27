@@ -381,6 +381,24 @@ function hasCurrentHealthEmergencySignal(message) {
   })
 }
 
+const REQUIRED_AI_CONSENTS = ['medical_data_processing', 'ai_assistance']
+
+async function checkPatientAiConsent(supabase, patientId) {
+  const { data, error } = await supabase.from('patient_consents')
+    .select('consent_type,consent_given,created_at')
+    .eq('patient_id', patientId)
+    .in('consent_type', REQUIRED_AI_CONSENTS)
+    .order('created_at', { ascending: false })
+    .limit(20)
+  if (error) return { ok: false, error: error.message }
+  const latest = new Map()
+  for (const row of data || []) {
+    if (!latest.has(row.consent_type)) latest.set(row.consent_type, Boolean(row.consent_given))
+  }
+  const missing = REQUIRED_AI_CONSENTS.filter((type) => latest.get(type) !== true)
+  return { ok: missing.length === 0, missing }
+}
+
 async function handleHealthAssistant(req, res) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST')
@@ -406,6 +424,23 @@ async function handleHealthAssistant(req, res) {
       configured: true,
       urgent: true,
       answer: 'This may be an emergency. If this is happening now, contact local emergency services or go to the nearest emergency department immediately. Do not wait for this chat or a routine appointment. Do not drive yourself if you feel faint, breathless, or severely unwell; ask someone nearby to help. I cannot assess this safely online. If you mentioned the symptom only as a general question or it is not happening now, tell me that so I can respond appropriately.',
+    })
+  }
+
+  if (body.portal === 'patient') {
+    const actorType = String(body.actorType || '').trim()
+    const actorId = supportAiText(body.actorId, 180)
+    const sessionProof = String(body.sessionProof || '').trim()
+    if (actorType !== 'patient' || !actorId || !verifyClinicalActorSessionProof(sessionProof, actorType, actorId)) {
+      return res.status(401).json({ error: 'Sign in to your patient account before using patient-facing Health AI.' })
+    }
+    const supabase = getSupabaseClient()
+    if (!supabase) return res.status(503).json({ error: 'Patient consent could not be verified because the clinical database is unavailable.' })
+    const consent = await checkPatientAiConsent(supabase, actorId)
+    if (consent.error) return res.status(503).json({ error: 'Patient consent status could not be verified. Health AI is unavailable until this is resolved.' })
+    if (!consent.ok) return res.status(403).json({
+      error: 'Health AI requires your latest Medical Data Processing and AI Assistance consent. Update your choices in Health Passport first.',
+      requiredConsents: consent.missing,
     })
   }
 
@@ -608,6 +643,15 @@ async function handleClinicalAssistant(req, res) {
     actor = await getClinicalActorAndBalance(supabase, actorType, actorId)
   } catch (error) {
     return res.status(503).json({ error: 'Could not verify your registered account and token balance. Please try again.' })
+  }
+
+  if (actorType === 'patient' && body.action !== 'balance') {
+    const consent = await checkPatientAiConsent(supabase, actorId)
+    if (consent.error) return res.status(503).json({ error: 'Patient consent status could not be verified. Clinical AI is unavailable until this is resolved.' })
+    if (!consent.ok) return res.status(403).json({
+      error: 'Advanced Clinical AI requires your latest Medical Data Processing and AI Assistance consent. Update your choices in Health Passport first.',
+      requiredConsents: consent.missing,
+    })
   }
 
   if (!actor.eligible) {
