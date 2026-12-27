@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../lib/apiFetch'
+import HealthPhaseNavigation from '../components/HealthPhaseNavigation'
 
 function loadSession() {
   if (typeof window === 'undefined') return { role: '', user: null }
@@ -40,6 +41,7 @@ function ClinicalSafetyOS() {
   const [medicine, setMedicine] = useState({ name: '', dose: '', frequency: '', route: '', duration: '', quantity: '', instructions: '', allergies: '', current: '', diagnosis: '', status: 'draft' })
   const [lab, setLab] = useState({ testName: '', resultText: '', resultValue: '', unit: '', referenceRange: '', abnormalFlag: false, criticalFlag: false })
   const [summary, setSummary] = useState({ diagnosis: '', reasonForVisit: '', clinicalFindings: '', treatmentGiven: '', medicationSummary: '', labSummary: '', followUpPlan: '', redFlags: '', status: 'draft' })
+  const [activeSection, setActiveSection] = useState('medication')
 
   const activePatientId = patientId.trim()
   const activeDoctorId = doctorId.trim()
@@ -175,6 +177,8 @@ function ClinicalSafetyOS() {
       {error && <p className="mt-6 whitespace-pre-wrap rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</p>}
       {message && <p className="mt-6 rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{message}</p>}
 
+      <HealthPhaseNavigation activePhase={2} sessionRole={session.role} />
+
       <section className="mt-8 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
         <div className="grid gap-4 md:grid-cols-[1fr_1fr_auto] md:items-end">
           <label className="text-sm font-bold text-slate-700">Patient ID
@@ -192,7 +196,27 @@ function ClinicalSafetyOS() {
         </div>
       </section>
 
-      <div className="mt-8 grid gap-6 xl:grid-cols-3">
+      <nav aria-label="Phase 2 sections" className="mt-6 flex flex-wrap gap-2">
+        {[
+          { id: 'medication', label: 'Medication order', count: records.medicationOrders.length },
+          { id: 'labs', label: 'Lab results', count: records.labResults.length },
+          { id: 'consultation', label: 'Consultation summary', count: records.summaries.length },
+          { id: 'records', label: 'Saved records', count: records.medicationOrders.length + records.labResults.length + records.summaries.length },
+        ].map((section) => (
+          <button
+            key={section.id}
+            type="button"
+            aria-pressed={activeSection === section.id}
+            onClick={() => setActiveSection(section.id)}
+            className={`rounded-2xl border px-4 py-3 text-sm font-black transition ${activeSection === section.id ? 'border-brand-700 bg-brand-700 text-white shadow-md' : 'border-slate-200 bg-white text-slate-700 hover:border-brand-300 hover:bg-brand-50'}`}
+          >
+            {section.label} <span className="ml-1 text-xs opacity-75">({section.count})</span>
+          </button>
+        ))}
+      </nav>
+
+      <div className="mt-8 space-y-6">
+        {activeSection === 'medication' && (
         <form onSubmit={saveMedicine} className="min-w-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
           <h2 className="text-xl font-black text-slate-900">Medication order</h2>
           <p className="mt-1 text-sm text-slate-500">Stores the prescription order, signature/verification workflow data, and safety warnings. No full interaction database is included.</p>
@@ -209,7 +233,9 @@ function ClinicalSafetyOS() {
           <label className="mt-3 block text-sm font-bold text-slate-700">Order status<select value={medicine.status} onChange={(event) => setMedicine((current) => ({ ...current, status: event.target.value }))} className={fieldClass}><option>draft</option><option>issued</option></select></label>
           <button type="submit" disabled={loading || !activePatientId || !activeDoctorId} className="mt-4 w-full rounded-2xl bg-brand-700 px-4 py-3 text-sm font-bold text-white hover:bg-brand-600 disabled:bg-slate-300">{loading ? 'Saving…' : 'Save medication order'}</button>
         </form>
+        )}
 
+        {activeSection === 'labs' && (
         <form onSubmit={saveLab} className="min-w-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
           <h2 className="text-xl font-black text-slate-900">Lab result workflow</h2>
           <p className="mt-1 text-sm text-slate-500">Stores typed result fields and abnormal/critical flags for clinician review.</p>
@@ -224,7 +250,9 @@ function ClinicalSafetyOS() {
           <label className="mt-3 flex gap-2 rounded-2xl bg-red-50 p-3 text-sm font-bold text-red-700"><input type="checkbox" checked={lab.criticalFlag} onChange={(event) => setLab((current) => ({ ...current, criticalFlag: event.target.checked }))} /> Critical result</label>
           <button type="submit" disabled={loading || !activePatientId} className="mt-4 w-full rounded-2xl bg-amber-600 px-4 py-3 text-sm font-bold text-white hover:bg-amber-700 disabled:bg-slate-300">{loading ? 'Saving…' : 'Save lab result'}</button>
         </form>
+        )}
 
+        {activeSection === 'consultation' && (
         <form onSubmit={saveSummary} className="min-w-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
           <h2 className="text-xl font-black text-slate-900">Consultation summary</h2>
           <p className="mt-1 text-sm text-slate-500">Record the clinician-approved summary, follow-up plan, and safety-net advice.</p>
@@ -239,8 +267,10 @@ function ClinicalSafetyOS() {
           <label className="mt-3 block text-sm font-bold text-slate-700">Status<select value={summary.status} onChange={(event) => setSummary((current) => ({ ...current, status: event.target.value }))} className={fieldClass}><option>draft</option><option>final</option></select></label>
           <button type="submit" disabled={loading || !activePatientId || !activeDoctorId} className="mt-4 w-full rounded-2xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-600 disabled:bg-slate-300">{loading ? 'Saving…' : 'Save consultation summary'}</button>
         </form>
+        )}
       </div>
 
+      {activeSection === 'records' && (
       <section className="mt-8 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><h2 className="text-2xl font-black text-slate-900">Saved clinical records</h2><p className="mt-1 text-sm text-slate-500">These tables are loaded from Supabase for the patient ID above.</p></div>
@@ -286,6 +316,7 @@ function ClinicalSafetyOS() {
           </div>
         </div>
       </section>
+      )}
 
       {output && <details className="mt-8 rounded-3xl bg-slate-950 p-5 text-xs text-slate-100"><summary className="cursor-pointer font-bold">Latest API response</summary><pre className="mt-4 overflow-auto whitespace-pre-wrap">{JSON.stringify(output, null, 2)}</pre></details>}
     </main>
