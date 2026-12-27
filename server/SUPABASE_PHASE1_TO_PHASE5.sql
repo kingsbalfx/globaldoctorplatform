@@ -1786,6 +1786,7 @@ AS $gdc_lab_create$
 DECLARE
   v_lab public.lab_results%ROWTYPE;
   v_task public.gd_population_tasks%ROWTYPE;
+  v_has_task BOOLEAN := FALSE;
 BEGIN
   INSERT INTO public.lab_results
   SELECT * FROM jsonb_populate_record(NULL::public.lab_results, p_lab_result)
@@ -1794,15 +1795,16 @@ BEGIN
   INSERT INTO public.health_passport_events
   SELECT * FROM jsonb_populate_record(NULL::public.health_passport_events, p_passport_event);
 
-  IF p_population_task IS NOT NULL THEN
+  IF p_population_task IS NOT NULL AND p_population_task <> 'null'::jsonb THEN
     INSERT INTO public.gd_population_tasks
     SELECT * FROM jsonb_populate_record(NULL::public.gd_population_tasks, p_population_task)
     RETURNING * INTO v_task;
+    v_has_task := TRUE;
   END IF;
 
   RETURN jsonb_build_object(
     'labResult', to_jsonb(v_lab),
-    'followUpTask', CASE WHEN v_task.id IS NULL THEN NULL ELSE to_jsonb(v_task) END
+    'followUpTask', CASE WHEN v_has_task THEN to_jsonb(v_task) ELSE NULL END
   );
 END;
 $gdc_lab_create$;
@@ -1861,8 +1863,8 @@ BEGIN
   RETURNING * INTO v_lab;
 
   UPDATE public.gd_population_tasks
-  SET status = 'completed',
-      completed_at = NOW(),
+  SET status = 'in_progress',
+      completed_at = NULL,
       updated_at = NOW()
   WHERE patient_id = p_patient_id
     AND metadata->>'labResultId' = p_lab_result_id
@@ -1875,7 +1877,7 @@ BEGIN
 
   RETURN jsonb_build_object(
     'labResult', to_jsonb(v_lab),
-    'followUpTaskCompleted', (v_task_count > 0),
+    'followUpTaskAdvanced', (v_task_count > 0),
     'alreadyAcknowledged', FALSE
   );
 END;
