@@ -18,6 +18,7 @@ const passportApi = read('../api/health/passport.js')
 const healthPassportUi = read('../src/pages/AdvancedHealthOS.jsx')
 const carePlanApi = read('../api/health/care-plan.js')
 const clinicalSafetyUi = read('../src/pages/ClinicalSafetyOS.jsx')
+const clinicalApi = read('../api/clinical/medication-orders.js')
 
 test('Vercel Express entry mounts the Health Passport, Clinical Safety, Phase 4 and Phase 5 APIs', () => {
   assert.match(server, /app\.all\('\/api\/health\/passport', healthPassportHandler\)/)
@@ -85,6 +86,16 @@ test('Phase 1 care-plan tasks flow into the Phase 4 doctor follow-up queue', () 
   assert.match(carePlanApi, /assigned_to: access\.actor\.id/)
   assert.match(carePlanApi, /carePlanId: plan\.id/)
   assert.match(healthPassportUi, /follow-up task\(s\) added to Population Health/)
+})
+
+test('legacy Phase 3 and Phase 4 writes are not exposed as anonymous patient-ID operations', () => {
+  assert.match(clinicalApi, /getActorSession\(req\)/)
+  assert.match(clinicalApi, /authorizePatientAccess\(supabase, req, patientId, \{ doctorOnly: true \}\)/)
+  assert.match(clinicalApi, /getPlatformAdminFromRequest\(supabase, req\)/)
+  assert.match(clinicalApi, /Dispensing requires a verified facility-pharmacist role/)
+  assert.match(clinicalApi, /Legacy compliance writes are disabled/)
+  assert.match(clinicalApi, /This legacy non-AI summary endpoint has been retired/)
+  assert.match(clinicalApi, /A patientCode linked to your clinical records is required/)
 })
 
 test('Phase 5 AI outputs are deliberately saved, with patient and doctor workflows separated', () => {
