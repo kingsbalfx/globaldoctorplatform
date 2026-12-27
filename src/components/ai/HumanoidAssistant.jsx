@@ -160,6 +160,8 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
   })()
   const assistantIdentityReady = assistantIdentityKey === currentAssistantIdentityKey
   const [input, setInput] = useState('')
+  const [recordPatientId, setRecordPatientId] = useState('')
+  const [recordSavingId, setRecordSavingId] = useState('')
   const [mode, setMode] = useState('idle')
   const [voiceEnabled, setVoiceEnabled] = useState(false)
   const [assistantLanguage, setAssistantLanguage] = useState('en')
@@ -187,6 +189,8 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     setAssistantIdentityKey(currentAssistantIdentityKey)
     setSupportCase(null)
     setInput('')
+    setRecordPatientId('')
+    setRecordSavingId('')
     setAssistantMode(portal === 'patient' ? 'health' : 'support')
     setClinicalAccess({ loading: false, eligible: false, balance: 0, error: '' })
     setMessages([{ role: 'assistant', text: profile.greeting, routes: [] }])
@@ -289,7 +293,9 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     setMessages((prev) => [...prev, { role: 'user', text: cleanValue }])
     setInput('')
     let answer = (healthChat || clinicalChat) ? { text: '', routes: [] } : buildResponse(cleanValue, portal, supportCase)
-    const clinicalActor = clinicalChat ? readClinicalActor(portal) : null
+    let recordPayload = null
+    const sessionActor = readClinicalActor(portal)
+    const clinicalActor = clinicalChat ? sessionActor : null
     try {
       if (clinicalChat && !clinicalActor) throw new Error('Sign in with your registered patient or doctor account to use Advanced Clinical AI.')
       const moduleName = clinicalChat ? 'clinical-assistant' : healthChat ? 'health-assistant' : 'assistant'
@@ -315,6 +321,14 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
           ? '\n\nUsage: 0.10 token deducted. Remaining balance: ' + Number(data.balance || 0).toFixed(2) + ' tokens.'
           : ''
         answer = { text: data.answer + usageNote, routes }
+        if ((healthChat || clinicalChat) && sessionActor) {
+          recordPayload = {
+            workflowType: portal === 'doctor' ? 'clinical_advisory' : 'health_intake',
+            sourceText: cleanValue,
+            summaryText: data.answer,
+            languageName: languageLabels[assistantLanguage] || 'English',
+          }
+        }
         if (clinicalChat) {
           setClinicalAccess({ loading: false, eligible: true, balance: Number(data.balance || 0), error: '' })
         }
@@ -335,9 +349,55 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
           ? { text: 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
           : { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
     }
-    setMessages((prev) => [...prev, { role: 'assistant', text: answer.text, routes: answer.routes || [] }])
+    const recordSaveId = recordPayload ? `${Date.now()}-${messages.length}` : null
+    setMessages((prev) => [...prev, { role: 'assistant', text: answer.text, routes: answer.routes || [], savePayload: recordPayload, recordSaveId, saved: false }])
     setMode('idle')
     if (voiceEnabled) speak(answer.text, assistantLanguage)
+  }
+
+  const saveAssistantRecord = async (payload, recordSaveId) => {
+    if (!payload || !recordSaveId || recordSavingId) return
+    const actor = readClinicalActor(portal)
+    if (!actor) {
+      setMessages((previous) => previous.map((item) => item.recordSaveId === recordSaveId ? { ...item, saveError: 'Your signed-in session could not be verified. Sign in again.' } : item))
+      return
+    }
+    const patientId = portal === 'patient' ? actor.actorId : recordPatientId.trim()
+    if (!patientId) {
+      setMessages((previous) => previous.map((item) => item.recordSaveId === recordSaveId ? { ...item, saveError: 'Enter the linked patient ID above before saving this clinical advisory.' } : item))
+      return
+    }
+
+    setRecordSavingId(recordSaveId)
+    try {
+      const response = await fetch('/api/health/ai-records', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-actor-type': actor.actorType,
+          'x-actor-id': actor.actorId,
+          'x-session-proof': actor.sessionProof,
+        },
+        body: JSON.stringify({
+          workflowType: payload.workflowType,
+          patientId,
+          sourceText: payload.sourceText,
+          summaryText: payload.summaryText,
+          languageName: payload.languageName,
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || 'The AI response could not be saved to the Health Passport.')
+      setMessages((previous) => previous.map((item) => item.recordSaveId === recordSaveId
+        ? { ...item, saved: true, saveError: '', saveConfirmation: data.message || 'Saved to the Health Passport.' }
+        : item))
+    } catch (error) {
+      setMessages((previous) => previous.map((item) => item.recordSaveId === recordSaveId
+        ? { ...item, saveError: error.message || 'The AI response could not be saved.' }
+        : item))
+    } finally {
+      setRecordSavingId('')
+    }
   }
 
   const startVoiceInput = () => {
@@ -487,6 +547,14 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
                 <p className="mt-2 font-bold">Price: 0.10 token per completed query.</p>
               </div>
             )}
+            {clinicalChat && portal === 'doctor' && (
+              <div className="mt-3 rounded-2xl border border-slate-200 bg-white p-3">
+                <label className="block text-xs font-bold text-slate-700">Patient ID for saving AI advisory to the clinical record
+                  <input value={recordPatientId} onChange={(event) => setRecordPatientId(event.target.value)} placeholder="Enter a patient already linked to your doctor account" className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-brand-400" />
+                </label>
+                <p className="mt-2 text-[11px] leading-5 text-slate-500">The server verifies the doctor–patient relationship before saving. Do not use an unrelated patient ID.</p>
+              </div>
+            )}
             {clinicalChat && (
               <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
                 {clinicalAccess.loading
@@ -535,6 +603,18 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
                   {visibleMessages.map((message, index) => (
                     <div key={`${message.role}-${index}`} className={`rounded-2xl px-4 py-3 text-sm leading-6 ${message.role === 'assistant' ? 'bg-slate-100 text-slate-700' : 'ml-8 bg-brand-700 text-white'}`}>
                       <p className="whitespace-pre-wrap">{message.text}</p>
+                      {message.role === 'assistant' && message.savePayload && (
+                        <div className="mt-3">
+                          {message.saved ? (
+                            <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">{message.saveConfirmation || 'Saved to the Health Passport.'}</p>
+                          ) : (
+                            <button type="button" onClick={() => void saveAssistantRecord(message.savePayload, message.recordSaveId)} disabled={recordSavingId === message.recordSaveId || (portal === 'doctor' && !recordPatientId.trim())} className="rounded-xl bg-brand-700 px-3 py-2 text-xs font-bold text-white hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-40">
+                              {recordSavingId === message.recordSaveId ? 'Saving to record…' : portal === 'doctor' ? 'Save advisory to patient record' : 'Save to my Health Passport'}
+                            </button>
+                          )}
+                          {message.saveError && <p role="alert" className="mt-2 text-xs font-semibold text-red-700">{message.saveError}</p>}
+                        </div>
+                      )}
                       {message.role === 'assistant' && Array.isArray(message.routes) && message.routes.length > 0 && (
                         <div className="mt-3 flex flex-wrap gap-2">
                           {message.routes.map((route) => <button key={`${route.href}-${route.label}`} type="button" onClick={() => navigateTo(route.href)} className="inline-flex items-center gap-1 rounded-full bg-white px-3 py-2 text-xs font-bold text-brand-700 shadow-sm ring-1 ring-brand-100 hover:bg-brand-50">{route.label}<ArrowRight className="h-3.5 w-3.5" /></button>)}
