@@ -209,6 +209,26 @@ END;
 $gdc_task_sync$;
 
 -- Phase 5 patient-saved AI intake and its Health Passport event are atomic.
+-- Shared, server-side check used by AI persistence and publication transactions.
+CREATE OR REPLACE FUNCTION public.gd_patient_has_ai_consent(p_patient_id TEXT)
+RETURNS BOOLEAN
+LANGUAGE SQL
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $gdc_ai_consent$
+  SELECT COALESCE(bool_and(COALESCE(latest.consent_given, FALSE)), FALSE)
+  FROM unnest(ARRAY['medical_data_processing', 'ai_assistance']::TEXT[]) AS required(consent_type)
+  LEFT JOIN LATERAL (
+    SELECT consent_given
+    FROM public.patient_consents
+    WHERE patient_id = p_patient_id
+      AND consent_type = required.consent_type
+    ORDER BY created_at DESC, id DESC
+    LIMIT 1
+  ) latest ON TRUE;
+$gdc_ai_consent$;
+
 CREATE OR REPLACE FUNCTION public.gd_create_patient_ai_intake_bundle(
   p_intake JSONB,
   p_passport_event JSONB
@@ -221,6 +241,10 @@ AS $gdc_patient_ai$
 DECLARE
   v_intake public.gd_assistant_intakes%ROWTYPE;
 BEGIN
+  IF NOT public.gd_patient_has_ai_consent(p_intake->>'patient_id') THEN
+    RAISE EXCEPTION 'Current Medical Data Processing and AI Assistance consent is required to save AI intake.';
+  END IF;
+
   INSERT INTO public.gd_assistant_intakes
   SELECT * FROM jsonb_populate_record(NULL::public.gd_assistant_intakes, p_intake)
   RETURNING * INTO v_intake;
@@ -247,6 +271,10 @@ DECLARE
   v_summary public.gd_staff_summaries%ROWTYPE;
   v_review public.gd_safety_reviews%ROWTYPE;
 BEGIN
+  IF NOT public.gd_patient_has_ai_consent(p_summary->>'patient_id') THEN
+    RAISE EXCEPTION 'Current patient consent is required to save a doctor AI advisory.';
+  END IF;
+
   INSERT INTO public.gd_staff_summaries
   SELECT * FROM jsonb_populate_record(NULL::public.gd_staff_summaries, p_summary)
   RETURNING * INTO v_summary;
@@ -286,6 +314,10 @@ BEGIN
     RAISE EXCEPTION 'Invalid AI review decision.';
   END IF;
 
+  IF p_decision = 'approved' AND NOT public.gd_patient_has_ai_consent(p_patient_id) THEN
+    RAISE EXCEPTION 'Current patient consent is required before publishing an AI-assisted summary.';
+  END IF;
+
   UPDATE public.gd_staff_summaries
   SET status = p_decision,
       reviewer_type = 'doctor_reviewed',
@@ -320,6 +352,8 @@ BEGIN
 END;
 $gdc_ai_review$;
 
+REVOKE ALL ON FUNCTION public.gd_patient_has_ai_consent(TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.gd_patient_has_ai_consent(TEXT) TO service_role;
 REVOKE ALL ON FUNCTION public.gd_record_patient_consents(JSONB, JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.gd_create_care_plan_bundle(JSONB, JSONB, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.gd_update_population_task_status(TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
