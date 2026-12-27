@@ -172,17 +172,71 @@ async function createMedicationOrder(supabase, body, req, res) {
   const now = new Date().toISOString()
   const verificationCode = makeId('rxv').toUpperCase()
   const order = { id: makeId('medorder'), patient_id: patientId, doctor_id: doctorId, consultation_id: clean(body.consultationId, 160) || null, diagnosis: clean(body.diagnosis, 800) || null, patient_age: clean(body.patientAge, 80) || null, pregnancy_status: clean(body.pregnancyStatus, 80) || null, allergies: listFrom(body.allergies), current_medications: listFrom(body.currentMedications), status: 'draft', verification_code: verificationCode, verification_url: `/verify-medication-order?code=${encodeURIComponent(verificationCode)}`, expires_at: body.expiresAt || null, issued_at: null, metadata: body.metadata || {}, created_at: now, updated_at: now }
-  const cleanItems = items.map((item) => ({ id: makeId('meditem'), order_id: order.id, medicine_name: medicineName(item), dose: clean(item.dose, 120) || null, route: clean(item.route, 120) || null, frequency: clean(item.frequency, 120) || null, duration: clean(item.duration, 120) || null, quantity: clean(item.quantity, 120) || null, instructions: clean(item.instructions, 1000) || null, allow_substitution: Boolean(item.allowSubstitution), refill_count: Number(item.refillCount || 0), created_at: now })).filter((item) => item.medicine_name)
-  if (!cleanItems.length) return jsonError(res, 400, 'At least one medicine name is required.')
+  const mappedItems = items.map((item, sourceIndex) => ({
+    sourceIndex,
+    row: {
+      id: makeId('meditem'),
+      order_id: order.id,
+      medicine_name: medicineName(item),
+      dose: clean(item.dose, 120) || null,
+      route: clean(item.route, 120) || null,
+      frequency: clean(item.frequency, 120) || null,
+      duration: clean(item.duration, 120) || null,
+      quantity: clean(item.quantity, 120) || null,
+      instructions: clean(item.instructions, 1000) || null,
+      allow_substitution: Boolean(item.allowSubstitution),
+      refill_count: Number(item.refillCount || 0),
+      created_at: now,
+    },
+  })).filter((item) => item.row.medicine_name)
+  if (!mappedItems.length) return jsonError(res, 400, 'At least one medicine name is required.')
+  const cleanItems = mappedItems.map((item) => item.row)
+  const itemIdBySourceIndex = new Map(mappedItems.map((item) => [item.sourceIndex, item.row.id]))
   const checkDrafts = buildChecks(items, order.allergies, order.current_medications, order.pregnancy_status, order.patient_age)
-  const result = await supabase.from('medication_orders').insert(order).select('*').maybeSingle()
-  if (result.error) return jsonError(res, 500, result.error.message, { migrationRequired: 'Run server/phase2-clinical-safety.sql in Supabase.' })
-  await supabase.from('medication_order_items').insert(cleanItems)
-  const checks = checkDrafts.map((check) => ({ id: makeId('medcheck'), order_id: order.id, check_type: check.checkType, severity: check.severity, message: check.message, item_id: typeof check.itemIndex === 'number' ? cleanItems[check.itemIndex]?.id || null : null, created_at: now }))
-  await supabase.from('medication_order_checks').insert(checks)
-  await passportEvent(supabase, patientId, null, 'medication_order', 'Medication order created', order.diagnosis || 'Structured medication order added', 'medication_orders', order.id)
-  await tryAudit(supabase, { actorId: doctorId, actorType: 'doctor', action: 'medication_order_created', resourceType: 'medication_orders', resourceId: order.id, riskLevel: checks.some((check) => check.severity === 'critical') ? 'critical' : 'high', metadata: { patientId, warningCount: checks.length } })
-  return res.status(201).json({ medicationOrder: { ...(result.data || order), items: cleanItems, safetyChecks: checks }, message: 'Medication order saved with safety checks.' })
+  const checks = checkDrafts.map((check) => ({
+    id: makeId('medcheck'),
+    order_id: order.id,
+    check_type: check.checkType,
+    severity: check.severity,
+    message: check.message,
+    item_id: typeof check.itemIndex === 'number' ? itemIdBySourceIndex.get(check.itemIndex) || null : null,
+    created_at: now,
+  }))
+  const passportEvent = {
+    id: makeId('hpe'),
+    patient_id: patientId,
+    event_type: 'medication_order',
+    title: 'Medication order created',
+    summary: order.diagnosis || 'Structured medication order added',
+    source_table: 'medication_orders',
+    source_id: order.id,
+    event_at: now,
+    metadata: { status: 'draft', safetyCheckCount: checks.length },
+    created_at: now,
+  }
+  const { data: bundle, error } = await supabase.rpc('gd_create_medication_order_bundle', {
+    p_order: order,
+    p_items: cleanItems,
+    p_checks: checks,
+    p_passport_event: passportEvent,
+  })
+  if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase1-to-phase5-hardening.sql in Supabase.' })
+  const savedOrder = bundle?.medicationOrder || order
+  const savedItems = bundle?.items || cleanItems
+  const savedChecks = bundle?.safetyChecks || checks
+  await tryAudit(supabase, {
+    actorId: doctorId,
+    actorType: 'doctor',
+    action: 'medication_order_created',
+    resourceType: 'medication_orders',
+    resourceId: order.id,
+    riskLevel: savedChecks.some((check) => check.severity === 'critical') ? 'critical' : 'high',
+    metadata: { patientId, warningCount: savedChecks.length },
+  })
+  return res.status(201).json({
+    medicationOrder: { ...savedOrder, items: savedItems, safetyChecks: savedChecks },
+    message: 'Medication order and all safety checks saved atomically.',
+  })
 }
 
 async function createLabResult(supabase, body, req, res) {
@@ -257,10 +311,24 @@ async function createSummary(supabase, body, req, res) {
   const now = new Date().toISOString()
   const status = clean(body.status, 40) || 'draft'
   const row = { id: makeId('summary'), consultation_id: clean(body.consultationId, 160) || null, patient_id: patientId, doctor_id: doctorId, reason_for_visit: clean(body.reasonForVisit, 2000) || null, clinical_findings: clean(body.clinicalFindings, 4000) || null, diagnosis: clean(body.diagnosis, 1000) || null, treatment_given: clean(body.treatmentGiven, 4000) || null, medication_summary: clean(body.medicationSummary, 4000) || null, lab_summary: clean(body.labSummary, 4000) || null, follow_up_plan: clean(body.followUpPlan, 4000) || null, red_flags: clean(body.redFlags, 4000) || null, patient_friendly_summary: clean(body.patientFriendlySummary, 8000) || buildPatientSummary(body), status, finalized_at: status === 'final' ? now : null, metadata: body.metadata || {}, created_at: now, updated_at: now }
-  const { data, error } = await supabase.from('consultation_summaries').insert(row).select('*').maybeSingle()
-  if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase2-clinical-safety.sql in Supabase.' })
-  await passportEvent(supabase, patientId, null, status === 'final' ? 'final_consultation_summary' : 'consultation_summary', row.diagnosis ? `Consultation summary: ${row.diagnosis}` : 'Consultation summary', row.patient_friendly_summary, 'consultation_summaries', row.id)
-  return res.status(201).json({ summary: data || row, message: 'Consultation summary saved.' })
+  const passportEventRow = {
+    id: makeId('hpe'),
+    patient_id: patientId,
+    event_type: status === 'final' ? 'final_consultation_summary' : 'consultation_summary',
+    title: row.diagnosis ? `Consultation summary: ${row.diagnosis}` : 'Consultation summary',
+    summary: row.patient_friendly_summary,
+    source_table: 'consultation_summaries',
+    source_id: row.id,
+    event_at: now,
+    metadata: { status, consultationId: row.consultation_id },
+    created_at: now,
+  }
+  const { data: bundle, error } = await supabase.rpc('gd_create_consultation_summary_bundle', {
+    p_summary: row,
+    p_passport_event: passportEventRow,
+  })
+  if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase1-to-phase5-hardening.sql in Supabase.' })
+  return res.status(201).json({ summary: bundle?.summary || row, message: 'Consultation summary and Health Passport event saved atomically.' })
 }
 
 async function createPhcPatient(supabase, body, req, res) {
