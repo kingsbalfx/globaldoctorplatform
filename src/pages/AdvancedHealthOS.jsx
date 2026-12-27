@@ -74,7 +74,7 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [consents, setConsents] = useState(() => Object.fromEntries(consentItems.map((item) => [item.type, true])))
+  const [consents, setConsents] = useState(() => Object.fromEntries(consentItems.map((item) => [item.type, false])))
   const [triage, setTriage] = useState({ symptoms: '', duration: '', severity: 'mild', age: '', pregnancyStatus: '' })
   const [triageResult, setTriageResult] = useState(null)
   const [carePlan, setCarePlan] = useState({ title: '', diagnosis: '', goals: '', instructions: '', redFlags: '', followUpDate: '' })
@@ -127,6 +127,14 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
     if (activePatientId) void loadPassport()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePatientId])
+
+  useEffect(() => {
+    const latest = new Map()
+    for (const row of passport?.consents || []) {
+      if (row?.consent_type && !latest.has(row.consent_type)) latest.set(row.consent_type, Boolean(row.consent_given))
+    }
+    setConsents(Object.fromEntries(consentItems.map((item) => [item.type, latest.get(item.type) ?? false])))
+  }, [passport?.consents])
 
   const submitConsents = async () => {
     if (!activePatientId) return setError('Enter a patient ID first.')
@@ -338,7 +346,7 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
           </div>
 
           {session.role === 'patient' && <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
-            <div className="flex items-start gap-3"><ShieldCheck className="h-5 w-5 text-brand-700" /><div><h2 className="font-black text-slate-900">Consent center</h2><p className="text-sm text-slate-500">Capture versioned consent before advanced care workflows.</p></div></div>
+            <div className="flex items-start gap-3"><ShieldCheck className="h-5 w-5 text-brand-700" /><div><h2 className="font-black text-slate-900">Consent center</h2><p className="text-sm text-slate-500">Consent is opt-in. Your latest saved choices are shown here; unticked options remain declined.</p></div></div>
             <div className="mt-4 space-y-3">{consentItems.map((item) => <label key={item.type} className="flex gap-3 rounded-2xl bg-slate-50 p-3 text-sm"><input type="checkbox" checked={Boolean(consents[item.type])} onChange={(event) => setConsents((current) => ({ ...current, [item.type]: event.target.checked }))} className="mt-1" /><span><span className="font-bold text-slate-900">{item.label}</span><span className="mt-1 block text-xs leading-5 text-slate-500">{item.help}</span></span></label>)}</div>
             <button type="button" onClick={submitConsents} disabled={!activePatientId || loading} className="mt-4 w-full rounded-2xl bg-brand-700 px-4 py-3 text-sm font-bold text-white hover:bg-brand-600 disabled:bg-slate-300">Save consent</button>
           </div>}
