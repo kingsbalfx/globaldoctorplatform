@@ -138,27 +138,18 @@ export default async function handler(req, res) {
       const taskId = clean(body.taskId, 160)
       const status = clean(body.status, 40)
       if (!taskId || !['open', 'in_progress', 'completed', 'blocked'].includes(status)) return jsonError(res, 400, 'A task ID and valid status are required.')
-      const { data, error } = await supabase.from(TABLES.tasks).update({
-        status,
-        completed_at: status === 'completed' ? now : null,
-        updated_at: now,
-      }).eq('id', taskId).eq('assigned_to', actor.id).select('*').maybeSingle()
-      if (error) return jsonError(res, 500, error.message)
-      if (!data) return jsonError(res, 404, 'Assigned task not found.')
+      const { data, error } = await supabase.rpc('gd_update_population_task_status', {
+        p_task_id: taskId,
+        p_actor_id: actor.id,
+        p_status: status,
+      })
+      if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run the latest server/phase1-to-phase5-hardening.sql migration.' })
+      const task = data?.task || null
+      if (!task) return jsonError(res, 404, 'Assigned task not found.')
+      const carePlanSyncWarning = data?.carePlanSyncWarning || null
 
-      // Keep the Phase 1 care-plan task in sync with its Phase 4 operational task.
-      let carePlanSyncWarning = null
-      const carePlanTaskId = clean(data.metadata?.carePlanTaskId, 160)
-      if (carePlanTaskId) {
-        const sync = await supabase.from('care_plan_tasks').update({
-          completed: status === 'completed',
-          completed_at: status === 'completed' ? now : null,
-        }).eq('id', carePlanTaskId).eq('patient_id', data.patient_id)
-        if (sync.error) carePlanSyncWarning = sync.error.message
-      }
-
-      await tryAudit(supabase, { actorId: actor.id, actorType: 'doctor', action: 'population_task_updated', resourceType: TABLES.tasks, resourceId: taskId, riskLevel: 'low', metadata: { status, carePlanTaskId } })
-      return res.json({ task: data, carePlanSyncWarning, message: 'Assigned task updated.' })
+      await tryAudit(supabase, { actorId: actor.id, actorType: 'doctor', action: 'population_task_updated', resourceType: TABLES.tasks, resourceId: taskId, riskLevel: 'low', metadata: { status, carePlanTaskId: task?.metadata?.carePlanTaskId || null } })
+      return res.json({ task, carePlanSyncWarning, message: 'Assigned task updated and linked Health Passport task synchronised.' })
     }
 
     if (module === 'program') {
