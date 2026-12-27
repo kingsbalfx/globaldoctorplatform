@@ -68,26 +68,14 @@ export default async function handler(req, res) {
     if (!existing) return jsonError(res, 404, 'AI clinical draft not found for this patient.')
     if (existing.status !== 'pending_human_review') return jsonError(res, 409, 'This AI clinical draft has already been reviewed.')
 
-    const now = new Date().toISOString()
-    const { data: updated, error: updateError } = await supabase.from('gd_staff_summaries').update({
-      status: decision,
-      reviewer_type: 'doctor_reviewed',
-      reviewer_note: reviewerNote || null,
-      reviewed_by: actor.id,
-      reviewed_at: now,
-    }).eq('id', summaryId).eq('patient_id', patientId).eq('status', 'pending_human_review')
-      .select('id,patient_id,summary_type,summary_text,reviewer_type,reviewer_note,reviewed_by,reviewed_at,status,consultation_id,created_at')
-      .maybeSingle()
-    if (updateError) return jsonError(res, 500, updateError.message)
-    if (!updated) return jsonError(res, 409, 'This AI clinical draft changed while you were reviewing it.')
-
-    const { error: reviewError } = await supabase.from('gd_safety_reviews').update({
-      review_result: decision,
-      reviewer_note: reviewerNote || (decision === 'approved' ? 'Doctor reviewed and approved this AI-assisted draft.' : 'Doctor reviewed this AI-assisted draft and did not approve it for patient-facing use.'),
-      reviewed_by: actor.id,
-      reviewed_at: now,
-    }).eq('staff_summary_id', summaryId).eq('patient_id', patientId)
-    if (reviewError) return jsonError(res, 500, 'The AI summary review was saved, but its safety-review record could not be updated: ' + reviewError.message)
+    const { data: updated, error: reviewError } = await supabase.rpc('gd_review_ai_summary', {
+      p_summary_id: summaryId,
+      p_patient_id: patientId,
+      p_decision: decision,
+      p_reviewer_id: actor.id,
+      p_reviewer_note: reviewerNote || null,
+    })
+    if (reviewError) return jsonError(res, 500, reviewError.message, { migrationRequired: 'Run the latest server/phase5-ai-upgrade.sql migration, including gd_review_ai_summary.' })
 
     await supabase.from('health_passport_events').insert({
       id: makeId('hpe'),
@@ -195,7 +183,10 @@ export default async function handler(req, res) {
       created_at: now,
     }
     const { error: reviewError } = await supabase.from('gd_safety_reviews').insert(review)
-    if (reviewError) return jsonError(res, 500, 'The summary was saved, but the safety-review record could not be created: ' + reviewError.message)
+    if (reviewError) {
+      await supabase.from('gd_staff_summaries').delete().eq('id', summary.id).eq('actor_id', actor.id)
+      return jsonError(res, 500, 'The safety-review record could not be created; the incomplete AI summary was rolled back where possible: ' + reviewError.message)
+    }
 
     await supabase.from('health_passport_events').insert({
       id: makeId('hpe'),
