@@ -28,7 +28,7 @@ function shortDate(value) {
 const fieldClass = 'mt-3 w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm leading-6 outline-none focus:border-brand-400'
 const areaClass = `${fieldClass} min-h-[104px] resize-y`
 
-function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', embedded = false }) {
+function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', consultationIdOverride = '', embedded = false }) {
   const session = useMemo(() => sessionOverride || loadSession(), [sessionOverride])
   const [patientId, setPatientId] = useState(patientIdOverride || (session.role === 'patient' ? session.user.id : ''))
   const [loading, setLoading] = useState(false)
@@ -119,6 +119,7 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', embe
     if (!activePatientId || !activeDoctorId || !medicine.name.trim()) return setError('Patient ID, Doctor ID, and medicine name are required.')
     return runAction('Medication order', {
       patientId: activePatientId,
+      consultationId: consultationIdOverride || undefined,
       doctorId: activeDoctorId,
       diagnosis: medicine.diagnosis,
       allergies: splitLines(medicine.allergies),
@@ -161,6 +162,7 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', embe
     return runAction('Visit summary', {
       module: 'consultation_summary',
       patientId: activePatientId,
+      consultationId: consultationIdOverride || undefined,
       doctorId: activeDoctorId,
       diagnosis: summary.diagnosis,
       reasonForVisit: summary.reasonForVisit,
