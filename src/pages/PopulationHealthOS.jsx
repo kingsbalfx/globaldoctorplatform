@@ -180,7 +180,11 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
   }
 
   async function updateTask(taskId, status) {
-    await saveAction({ module: 'task_status', taskId, status }, 'Your assigned task has been updated.')
+    const result = await saveAction({ module: 'task_status', taskId, status }, 'Your assigned task has been updated.')
+    if (result?.carePlanSyncWarning) {
+      setNotice('')
+      setError(`The Phase 4 task was updated, but the originating Phase 1 care-plan task could not be synchronised: ${result.carePlanSyncWarning}`)
+    }
   }
 
   const roleLabel = session.role === 'admin' ? 'Platform administrator' : session.role === 'doctor' ? 'Healthcare professional' : session.role === 'patient' ? 'Patient' : 'Signed out'
