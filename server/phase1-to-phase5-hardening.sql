@@ -27,7 +27,17 @@ BEGIN
     'facility_queue_entries',
     'facility_referrals',
     'pharmacy_dispense_records',
-    'lab_workflow_orders'
+    'lab_workflow_orders',
+    'gd_consent_history',
+    'gd_assistant_intakes',
+    'gd_staff_summaries',
+    'gd_safety_reviews',
+    'gd_population_tasks',
+    'gd_population_programs',
+    'gd_health_campaigns',
+    'gd_population_stock',
+    'gd_population_metrics',
+    'gd_file_access_events'
   ]
   LOOP
     EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', v_table);
@@ -45,7 +55,7 @@ CREATE OR REPLACE FUNCTION public.gd_record_patient_consents(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $gdc_consents$
 DECLARE
   v_consents JSONB;
@@ -88,7 +98,7 @@ CREATE OR REPLACE FUNCTION public.gd_create_care_plan_bundle(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $gdc_care_plan$
 DECLARE
   v_plan public.patient_care_plans%ROWTYPE;
@@ -150,7 +160,7 @@ CREATE OR REPLACE FUNCTION public.gd_update_population_task_status(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $gdc_task_sync$
 DECLARE
   v_task public.gd_population_tasks%ROWTYPE;
@@ -215,7 +225,7 @@ RETURNS BOOLEAN
 LANGUAGE SQL
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $gdc_ai_consent$
   SELECT COALESCE(bool_and(COALESCE(latest.consent_given, FALSE)), FALSE)
   FROM unnest(ARRAY['medical_data_processing', 'ai_assistance']::TEXT[]) AS required(consent_type)
@@ -236,7 +246,7 @@ CREATE OR REPLACE FUNCTION public.gd_create_patient_ai_intake_bundle(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $gdc_patient_ai$
 DECLARE
   v_intake public.gd_assistant_intakes%ROWTYPE;
@@ -265,7 +275,7 @@ CREATE OR REPLACE FUNCTION public.gd_create_doctor_ai_summary_bundle(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $gdc_doctor_ai$
 DECLARE
   v_summary public.gd_staff_summaries%ROWTYPE;
@@ -292,7 +302,6 @@ $gdc_doctor_ai$;
 
 -- Replace the older two-table review function with a transaction that also writes the
 -- patient-visible Passport event. The API still performs actor/session relationship checks.
-DROP FUNCTION IF EXISTS public.gd_review_ai_summary(TEXT, TEXT, TEXT, TEXT, TEXT);
 
 CREATE OR REPLACE FUNCTION public.gd_review_ai_summary_with_event(
   p_summary_id TEXT,
@@ -305,7 +314,7 @@ CREATE OR REPLACE FUNCTION public.gd_review_ai_summary_with_event(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $gdc_ai_review$
 DECLARE
   v_summary public.gd_staff_summaries%ROWTYPE;
@@ -378,7 +387,7 @@ CREATE OR REPLACE FUNCTION public.gd_create_lab_result_bundle(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $gdc_lab_create$
 DECLARE
   v_lab public.lab_results%ROWTYPE;
@@ -418,7 +427,7 @@ CREATE OR REPLACE FUNCTION public.gd_acknowledge_lab_result_bundle(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $gdc_lab_ack$
 DECLARE
   v_lab public.lab_results%ROWTYPE;
@@ -496,7 +505,7 @@ CREATE OR REPLACE FUNCTION public.gd_create_medication_order_bundle(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $gdc_medication$
 DECLARE
   v_order public.medication_orders%ROWTYPE;
@@ -551,7 +560,7 @@ CREATE OR REPLACE FUNCTION public.gd_create_consultation_summary_bundle(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = pg_catalog, public
 AS $gdc_consultation$
 DECLARE
   v_summary public.consultation_summaries%ROWTYPE;

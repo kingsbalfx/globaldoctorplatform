@@ -26,7 +26,7 @@ For an existing database that has already run the consolidated Phase 1–5 migra
 -- server/phase1-to-phase5-hardening.sql
 ```
 
-This is additive and re-runnable. It enables RLS on Phase 1–3 clinical/facility tables without granting direct anon/authenticated table access. The privileged server APIs use the service-role key. Do not apply this migration until all Phase 1–5 base tables exist.
+This is additive and re-runnable. It enables RLS and revokes direct anon/authenticated table access for Phase 1–5 clinical, Health Passport, AI-review, population-health and audit tables. The service-role APIs remain the write/read path for those records. The privileged server APIs use the service-role key. Do not apply this migration until all Phase 1–5 base tables exist.
 
 After the migration, verify the functions are visible in Supabase and test through the application:
 - `gd_patient_has_ai_consent`

@@ -150,6 +150,9 @@ test('hardening migration secures Phase 1-3 tables and grants transaction functi
     'order_verifications', 'lab_results', 'consultation_summaries',
     'phc_patients', 'facility_queue_entries', 'facility_referrals',
     'pharmacy_dispense_records', 'lab_workflow_orders',
+    'gd_consent_history', 'gd_assistant_intakes', 'gd_staff_summaries', 'gd_safety_reviews',
+    'gd_population_tasks', 'gd_population_programs', 'gd_health_campaigns',
+    'gd_population_stock', 'gd_population_metrics', 'gd_file_access_events',
   ]) {
     assert.match(hardeningSql, new RegExp('ALTER TABLE public\\.' + table + ' ENABLE ROW LEVEL SECURITY|%I ENABLE ROW LEVEL SECURITY'))
   }
@@ -161,6 +164,8 @@ test('hardening migration secures Phase 1-3 tables and grants transaction functi
   assert.match(hardeningSql, /gd_record_patient_consents/)
   assert.match(hardeningSql, /CREATE OR REPLACE FUNCTION public\.gd_patient_has_ai_consent/)
   assert.match(hardeningSql, /Current patient consent is required before publishing an AI-assisted summary/)
+  assert.doesNotMatch(hardeningSql, /DROP FUNCTION IF EXISTS public\\.gd_review_ai_summary/)
+  assert.match(hardeningSql, /SET search_path = pg_catalog, public/)
 })
 
 test('privileged APIs require server-only Supabase service-role credentials', () => {
