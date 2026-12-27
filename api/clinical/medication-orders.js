@@ -252,10 +252,9 @@ async function createPhase3Operation(supabase, body, req, res) {
   if (!patientId) return jsonError(res, 400, 'A valid patient ID or registered PHC patient code is required.')
   const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
   if (!access.ok) return jsonError(res, access.status, access.error)
-  const securedBody = { ...body, patientId: access.patientId, patientCode: linkedPatientCode, doctorId: actor.id }
-  body.patientId = securedBody.patientId
-  body.patientCode = securedBody.patientCode
-  body.doctorId = securedBody.doctorId
+  body.patientId = access.patientId
+  body.patientCode = linkedPatientCode
+  body.doctorId = actor.id
   const now = new Date().toISOString()
   if (body.module === 'queue') return createOperationRow(supabase, body, res, 'facility_queue_entries', { id: makeId('queue'), facility_id: clean(body.facilityId, 160), patient_id: clean(body.patientId, 160) || null, patient_code: clean(body.patientCode, 160) || null, queue_type: clean(body.queueType, 80) || 'triage', priority: clean(body.priority, 80) || 'normal', reason: clean(body.reason, 2000) || null, vitals: body.vitals || {}, status: 'waiting', checked_in_at: now, metadata: body.metadata || {}, created_at: now, updated_at: now }, 'queueEntry', 'facility_queue', 'Queue entry')
   if (body.module === 'referral') {
