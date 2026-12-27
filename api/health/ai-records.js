@@ -68,6 +68,7 @@ export default async function handler(req, res) {
     if (!existing) return jsonError(res, 404, 'AI clinical draft not found for this patient.')
     if (existing.status !== 'pending_human_review') return jsonError(res, 409, 'This AI clinical draft has already been reviewed.')
 
+    const now = new Date().toISOString()
     const { data: updated, error: reviewError } = await supabase.rpc('gd_review_ai_summary', {
       p_summary_id: summaryId,
       p_patient_id: patientId,
