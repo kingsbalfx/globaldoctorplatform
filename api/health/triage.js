@@ -1,4 +1,4 @@
-import { clean, db, jsonError, makeId, tryAudit } from '../_healthCore.js'
+import { clean, db, jsonError, makeId, tryAudit, authorizePatientAccess, getActorSession } from '../_healthCore.js'
 
 const RED_FLAG_RULES = [
   { key: 'chest_pain', label: 'Chest pain or pressure', terms: ['chest pain', 'chest tightness', 'heart pain', 'pressure in chest'] },
@@ -36,7 +36,13 @@ export default async function handler(req, res) {
   if (!supabase) return jsonError(res, 500, 'Supabase is not configured.')
 
   const body = req.body || {}
-  const patientId = clean(body.patientId, 160)
+  const actor = getActorSession(req)
+  if (!actor) return jsonError(res, 401, 'Sign in to save a triage record.')
+  const requestedPatientId = clean(body.patientId, 160)
+  const patientId = actor.type === 'patient' ? actor.id : requestedPatientId
+  if (!patientId) return jsonError(res, 400, 'A patient ID linked to your doctor session is required.')
+  const access = await authorizePatientAccess(supabase, req, patientId)
+  if (!access.ok) return jsonError(res, access.status, access.error)
   const patientName = clean(body.patientName || body.name, 160)
   const symptoms = clean(body.symptoms, 6000)
   const duration = clean(body.duration, 200)
@@ -72,8 +78,8 @@ export default async function handler(req, res) {
   if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
 
   await tryAudit(supabase, {
-    actorId: patientId || 'anonymous',
-    actorType: patientId ? 'patient' : 'anonymous',
+    actorId: actor.id,
+    actorType: actor.type,
     action: emergencyRecommended ? 'emergency_triage_red_flag' : 'triage_completed',
     resourceType: 'clinical_triage_events',
     resourceId: row.id,
