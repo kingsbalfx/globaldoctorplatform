@@ -11,9 +11,10 @@ test('phase navigation links to the released Health Passport, Clinical Safety an
   assert.match(phaseNavigation, /href: '\/health-os'/)
   assert.match(phaseNavigation, /href: '\/clinical-safety'/)
   assert.match(phaseNavigation, /href: '\/facility'/)
-  assert.match(phaseNavigation, /Population Health/)
-  assert.match(phaseNavigation, /Workspace not released yet/)
+  assert.match(phaseNavigation, /title: 'Population Health', href: '\/population-health'/)
+  assert.doesNotMatch(phaseNavigation, /Workspace not released yet/)
   assert.match(phaseNavigation, /Advanced AI/)
+  assert.equal((phaseNavigation.match(/title: 'Population Health'/g) || []).length, 1)
 })
 
 test('Phase 1 separates overview, health records and care plans into selectable sections', () => {
