@@ -349,7 +349,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
         answer = clinicalChat
           ? { text: data.error || 'Advanced Clinical AI could not complete this request. No tokens were deducted.', routes: [] }
           : healthChat
-            ? { text: 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
+            ? { text: data.error || 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
             : { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
       }
     } catch (error) {
