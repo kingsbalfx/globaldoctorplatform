@@ -4,7 +4,8 @@ async function attachTasks(supabase, plans) {
   const rows = Array.isArray(plans) ? plans : []
   if (!rows.length) return rows
   const ids = rows.map((plan) => plan.id).filter(Boolean)
-  const { data, error } = await supabase.from('care_plan_tasks').select('*').in('care_plan_id', ids).order('created_at', { ascending: true })
+  const { data, error } = await supabase.from('care_plan_tasks')
+    .select('*').in('care_plan_id', ids).order('created_at', { ascending: true })
   if (error) return rows.map((plan) => ({ ...plan, tasks: [], task_error: error.message }))
   const grouped = (data || []).reduce((acc, task) => {
     if (!acc[task.care_plan_id]) acc[task.care_plan_id] = []
@@ -23,10 +24,10 @@ export default async function handler(req, res) {
     if (!patientId) return jsonError(res, 400, 'patientId is required.')
     const access = await authorizePatientAccess(supabase, req, patientId)
     if (!access.ok) return jsonError(res, access.status, access.error)
-    const { data, error } = await supabase.from('patient_care_plans').select('*').eq('patient_id', patientId).order('created_at', { ascending: false }).limit(50)
+    const { data, error } = await supabase.from('patient_care_plans')
+      .select('*').eq('patient_id', patientId).order('created_at', { ascending: false }).limit(50)
     if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
-    const plans = await attachTasks(supabase, data || [])
-    return res.json({ carePlans: plans })
+    return res.json({ carePlans: await attachTasks(supabase, data || []) })
   }
 
   if (req.method === 'POST') {
@@ -56,9 +57,6 @@ export default async function handler(req, res) {
       updated_at: now,
     }
 
-    const { data, error } = await supabase.from('patient_care_plans').insert(plan).select('*').maybeSingle()
-    if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
-
     const tasks = (Array.isArray(body.tasks) ? body.tasks : []).map((task) => ({
       id: makeId('task'),
       care_plan_id: plan.id,
@@ -71,45 +69,28 @@ export default async function handler(req, res) {
       created_at: now,
     })).filter((task) => task.title)
 
-    let careTaskWarning = null
-    if (tasks.length) {
-      const taskResult = await supabase.from('care_plan_tasks').insert(tasks)
-      if (taskResult.error) careTaskWarning = `care_plan_tasks: ${taskResult.error.message}`
-    }
+    const populationTasks = tasks.map((task) => ({
+      id: makeId('poptask'),
+      program_id: null,
+      patient_id: patientId,
+      patient_code: null,
+      assigned_to: access.actor.id,
+      assigned_facility: null,
+      task_type: task.task_type || 'follow_up',
+      title: task.title,
+      details: task.details,
+      priority: 'normal',
+      due_at: task.due_at,
+      status: 'open',
+      completed_at: null,
+      created_by_type: 'doctor',
+      created_by_id: access.actor.id,
+      metadata: { source: 'patient_care_plans', carePlanId: plan.id, carePlanTaskId: task.id },
+      created_at: now,
+      updated_at: now,
+    }))
 
-    // Mirror actionable care-plan tasks into Phase 4 so the assigned doctor can
-    // manage follow-up from Population Health instead of losing it in a static note.
-    let populationTaskCount = 0
-    if (tasks.length) {
-      const populationTasks = tasks.map((task) => ({
-        id: makeId('poptask'),
-        program_id: null,
-        patient_id: patientId,
-        patient_code: null,
-        assigned_to: access.actor.id,
-        assigned_facility: null,
-        task_type: task.task_type || 'follow_up',
-        title: task.title,
-        details: task.details,
-        priority: 'normal',
-        due_at: task.due_at,
-        status: 'open',
-        completed_at: null,
-        created_by_type: 'doctor',
-        created_by_id: access.actor.id,
-        metadata: { source: 'patient_care_plans', carePlanId: plan.id, carePlanTaskId: task.id },
-        created_at: now,
-        updated_at: now,
-      }))
-      const populationResult = await supabase.from('gd_population_tasks').insert(populationTasks).select('id')
-      if (populationResult.error) {
-        careTaskWarning = [careTaskWarning, `gd_population_tasks: ${populationResult.error.message}`].filter(Boolean).join(' | ')
-      } else {
-        populationTaskCount = populationResult.data?.length || populationTasks.length
-      }
-    }
-
-    await supabase.from('health_passport_events').insert({
+    const passportEvent = {
       id: makeId('hpe'),
       patient_id: patientId,
       event_type: 'care_plan',
@@ -120,7 +101,20 @@ export default async function handler(req, res) {
       event_at: now,
       metadata: { diagnosis: plan.diagnosis, taskCount: tasks.length },
       created_at: now,
-    }).then(() => null, () => null)
+    }
+
+    // All four records are committed together or rolled back together.
+    const { data: bundle, error } = await supabase.rpc('gd_create_care_plan_bundle', {
+      p_plan: plan,
+      p_tasks: tasks,
+      p_population_tasks: populationTasks,
+      p_passport_event: passportEvent,
+    })
+    if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase1-to-phase5-hardening.sql in Supabase.' })
+
+    const savedPlan = bundle?.carePlan || plan
+    const savedTasks = Array.isArray(bundle?.tasks) ? bundle.tasks : tasks
+    const populationTaskCount = Number(bundle?.populationTaskCount || 0)
 
     await tryAudit(supabase, {
       actorId: access.actor.id,
@@ -129,10 +123,15 @@ export default async function handler(req, res) {
       resourceType: 'patient_care_plans',
       resourceId: plan.id,
       riskLevel: 'medium',
-      metadata: { patientId, diagnosis: plan.diagnosis },
+      metadata: { patientId, diagnosis: plan.diagnosis, taskCount: savedTasks.length },
     })
 
-    return res.status(201).json({ carePlan: { ...(data || plan), tasks }, populationTaskCount, taskWarning: careTaskWarning, message: 'Care plan created.' })
+    return res.status(201).json({
+      carePlan: { ...savedPlan, tasks: savedTasks },
+      populationTaskCount,
+      taskWarning: null,
+      message: 'Care plan and linked follow-up tasks created atomically.',
+    })
   }
 
   res.setHeader('Allow', 'GET, POST')

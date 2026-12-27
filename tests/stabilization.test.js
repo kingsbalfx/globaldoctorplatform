@@ -162,7 +162,8 @@ test('doctor online status requires a recent heartbeat', () => {
   assert.match(server, /A valid doctor session is required to update online status/)
   assert.match(server, /A valid patient session is required to update online status/)
   assert.match(app, /'x-session-proof': authDoctor\.session_proof/)
-  assert.match(app, /const nextDoctor = \{ \.\.\.current, \.\.\.data\.doctor \}/)
+  assert.match(app, /window\.setInterval\(\(\) => \{/)
+  assert.match(app, /body: JSON\.stringify\(\{ isOnline: true \}\)/)
   assert.match(patientDashboard, /'x-session-proof': patient\.session_proof/)
 })
 

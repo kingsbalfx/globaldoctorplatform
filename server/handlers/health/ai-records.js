@@ -8,6 +8,22 @@ import {
   tryAudit,
 } from '../_healthCore.js'
 
+const REQUIRED_AI_CONSENTS = ['medical_data_processing', 'ai_assistance']
+
+async function hasRequiredAiConsent(supabase, patientId) {
+  const checks = await Promise.all(REQUIRED_AI_CONSENTS.map((type) => supabase.from('patient_consents')
+    .select('consent_given,created_at')
+    .eq('patient_id', patientId)
+    .eq('consent_type', type)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()))
+  const failed = checks.find((result) => result.error)
+  if (failed) return { ok: false, error: failed.error.message }
+  const missing = REQUIRED_AI_CONSENTS.filter((type, index) => checks[index].data?.consent_given !== true)
+  return { ok: missing.length === 0, missing }
+}
+
 export default async function handler(req, res) {
   const supabase = db()
   if (!supabase) return jsonError(res, 500, 'Supabase is not configured.')
@@ -60,6 +76,11 @@ export default async function handler(req, res) {
     }
     const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
     if (!access.ok) return jsonError(res, access.status, access.error)
+    if (decision === 'approved') {
+      const consent = await hasRequiredAiConsent(supabase, patientId)
+      if (consent.error) return jsonError(res, 500, consent.error, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
+      if (!consent.ok) return jsonError(res, 403, 'The patient has withdrawn or has not granted the required AI and medical-data consent. This summary cannot be published to the patient.', { requiredConsents: consent.missing })
+    }
 
     const { data: existing, error: lookupError } = await supabase.from('gd_staff_summaries')
       .select('id,patient_id,actor_id,status,summary_type')
@@ -69,16 +90,7 @@ export default async function handler(req, res) {
     if (existing.status !== 'pending_human_review') return jsonError(res, 409, 'This AI clinical draft has already been reviewed.')
 
     const now = new Date().toISOString()
-    const { data: updated, error: reviewError } = await supabase.rpc('gd_review_ai_summary', {
-      p_summary_id: summaryId,
-      p_patient_id: patientId,
-      p_decision: decision,
-      p_reviewer_id: actor.id,
-      p_reviewer_note: reviewerNote || null,
-    })
-    if (reviewError) return jsonError(res, 500, reviewError.message, { migrationRequired: 'Run the latest server/phase5-ai-upgrade.sql migration, including gd_review_ai_summary.' })
-
-    await supabase.from('health_passport_events').insert({
+    const passportEvent = {
       id: makeId('hpe'),
       patient_id: patientId,
       event_type: decision === 'approved' ? 'clinical_ai_advisory_approved' : 'clinical_ai_advisory_reviewed',
@@ -91,7 +103,16 @@ export default async function handler(req, res) {
       event_at: now,
       metadata: { status: decision, reviewerId: actor.id },
       created_at: now,
+    }
+    const { data: updated, error: reviewError } = await supabase.rpc('gd_review_ai_summary_with_event', {
+      p_summary_id: summaryId,
+      p_patient_id: patientId,
+      p_decision: decision,
+      p_reviewer_id: actor.id,
+      p_reviewer_note: reviewerNote || null,
+      p_passport_event: passportEvent,
     })
+    if (reviewError) return jsonError(res, 500, reviewError.message, { migrationRequired: 'Run the latest server/phase1-to-phase5-hardening.sql migration.' })
     await tryAudit(supabase, {
       actorId: actor.id,
       actorType: 'doctor',
@@ -112,6 +133,9 @@ export default async function handler(req, res) {
     if (!sourceText || !summaryText) return jsonError(res, 400, 'Source text and the AI summary are required.')
 
     if (actor.type === 'patient') {
+      const consent = await hasRequiredAiConsent(supabase, actor.id)
+      if (consent.error) return jsonError(res, 500, consent.error, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
+      if (!consent.ok) return jsonError(res, 403, 'Saving AI-generated information requires your latest Medical Data Processing and AI Assistance consent. Update your choices in Health Passport first.', { requiredConsents: consent.missing })
       const row = {
         id: makeId('ai-intake'),
         patient_id: actor.id,
@@ -126,8 +150,6 @@ export default async function handler(req, res) {
         created_at: now,
         updated_at: now,
       }
-      const { data, error } = await supabase.from('gd_assistant_intakes').insert(row).select('id,patient_id,language_name,summary_text,routing_note,safety_notice,status,created_at').maybeSingle()
-      if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase5-ai-upgrade.sql in Supabase.' })
       const event = {
         id: makeId('hpe'),
         patient_id: actor.id,
@@ -140,15 +162,22 @@ export default async function handler(req, res) {
         metadata: { status: row.status },
         created_at: now,
       }
-      await supabase.from('health_passport_events').insert(event)
+      const { data: bundle, error } = await supabase.rpc('gd_create_patient_ai_intake_bundle', {
+        p_intake: row,
+        p_passport_event: event,
+      })
+      if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run the latest server/phase1-to-phase5-hardening.sql migration.' })
       await tryAudit(supabase, { actorId: actor.id, actorType: 'patient', action: 'ai_intake_saved_to_passport', resourceType: 'gd_assistant_intakes', resourceId: row.id, riskLevel: 'medium' })
-      return res.status(201).json({ intake: data || row, message: 'Saved to your Health Passport.' })
+      return res.status(201).json({ intake: bundle?.intake || row, message: 'Saved to your Health Passport.' })
     }
 
     const patientId = clean(body.patientId, 160)
     if (!patientId) return jsonError(res, 400, 'Enter the patient ID to attach this advisory summary to a patient record.')
     const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
     if (!access.ok) return jsonError(res, access.status, access.error)
+    const consent = await hasRequiredAiConsent(supabase, patientId)
+    if (consent.error) return jsonError(res, 500, consent.error, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
+    if (!consent.ok) return jsonError(res, 403, 'Saving a doctor AI advisory requires the patient\'s latest Medical Data Processing and AI Assistance consent.', { requiredConsents: consent.missing })
     const consultationId = clean(body.consultationId, 160) || null
 
     const summary = {
@@ -166,9 +195,6 @@ export default async function handler(req, res) {
       reviewed_at: null,
       created_at: now,
     }
-    const { data, error } = await supabase.from('gd_staff_summaries').insert(summary).select('id,patient_id,summary_type,summary_text,reviewer_type,status,consultation_id,created_at').maybeSingle()
-    if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase5-ai-upgrade.sql in Supabase.' })
-
     const review = {
       id: makeId('safety-review'),
       user_id: actor.id,
@@ -183,13 +209,7 @@ export default async function handler(req, res) {
       metadata: { staffSummaryId: summary.id, savedByDoctor: actor.id },
       created_at: now,
     }
-    const { error: reviewError } = await supabase.from('gd_safety_reviews').insert(review)
-    if (reviewError) {
-      await supabase.from('gd_staff_summaries').delete().eq('id', summary.id).eq('actor_id', actor.id)
-      return jsonError(res, 500, 'The safety-review record could not be created; the incomplete AI summary was rolled back where possible: ' + reviewError.message)
-    }
-
-    await supabase.from('health_passport_events').insert({
+    const passportEvent = {
       id: makeId('hpe'),
       patient_id: patientId,
       event_type: 'clinical_ai_advisory_saved',
@@ -200,11 +220,18 @@ export default async function handler(req, res) {
       event_at: now,
       metadata: { status: summary.status, consultationId },
       created_at: now,
+    }
+    const { data: bundle, error } = await supabase.rpc('gd_create_doctor_ai_summary_bundle', {
+      p_summary: summary,
+      p_safety_review: review,
+      p_passport_event: passportEvent,
     })
-    await tryAudit(supabase, { actorId: actor.id, actorType: 'doctor', action: 'clinical_ai_draft_saved', resourceType: 'gd_staff_summaries', resourceId: summary.id, riskLevel: 'high', metadata: { patientId, consultationId } })
+    if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run the latest server/phase1-to-phase5-hardening.sql migration.' })
+    const savedSummary = bundle?.staffSummary || summary
+    await tryAudit(supabase, { actorId: actor.id, actorType: 'doctor', action: 'clinical_ai_draft_saved', resourceType: 'gd_staff_summaries', resourceId: savedSummary.id, riskLevel: 'high', metadata: { patientId, consultationId } })
     return res.status(201).json({
-      staffSummary: data || summary,
-      safetyReviewId: review.id,
+      staffSummary: savedSummary,
+      safetyReviewId: bundle?.safetyReview?.id || review.id,
       reviewPending: true,
       message: 'Saved to the patient record as an unsigned draft pending doctor review.',
     })

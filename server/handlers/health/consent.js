@@ -32,7 +32,7 @@ export default async function handler(req, res) {
     const consentVersion = clean(body.consentVersion, 80) || 'phase1-v1'
     const submitted = Array.isArray(body.consents) ? body.consents : []
     const rows = submitted
-      .map((item) => ({ type: clean(item.type || item.consent_type, 80), given: Boolean(item.given ?? item.consent_given) }))
+      .map((item) => ({ type: clean(item.type || item.consent_type, 80), given: item.given === true || item.consent_given === true }))
       .filter((item) => CONSENT_TYPES.includes(item.type))
       .map((item) => ({
         id: makeId('consent'),
@@ -50,15 +50,26 @@ export default async function handler(req, res) {
       }))
 
     if (rows.length === 0) return jsonError(res, 400, 'At least one valid consent is required.')
-    const { data, error } = await supabase.from('patient_consents').insert(rows).select('*')
-    if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
+    const { data: previousRows, error: previousError } = await supabase.from('patient_consents')
+      .select('consent_type,consent_given,created_at')
+      .eq('patient_id', patientId)
+      .order('created_at', { ascending: false })
+      .limit(100)
+    if (previousError) return jsonError(res, 500, previousError.message, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
+    const previouslyGranted = new Set()
+    const seenConsentTypes = new Set()
+    for (const previous of previousRows || []) {
+      if (seenConsentTypes.has(previous.consent_type)) continue
+      seenConsentTypes.add(previous.consent_type)
+      if (previous.consent_given) previouslyGranted.add(previous.consent_type)
+    }
 
     const historyRows = rows.map((row) => ({
       id: makeId('consent-history'),
       patient_id: patientId,
       patient_code: clean(body.patientCode, 160) || null,
       consent_type: row.consent_type,
-      consent_status: row.consent_given ? 'given' : 'not_given',
+      consent_status: row.consent_given ? 'given' : previouslyGranted.has(row.consent_type) ? 'withdrawn' : 'not_given',
       version: row.consent_version,
       source: row.source,
       actor_id: row.actor_id,
@@ -67,7 +78,11 @@ export default async function handler(req, res) {
       metadata: row.metadata,
       created_at: row.created_at,
     }))
-    const historyResult = await supabase.from('gd_consent_history').insert(historyRows).select('*')
+    const { data: bundle, error } = await supabase.rpc('gd_record_patient_consents', {
+      p_consents: rows,
+      p_consent_history: historyRows,
+    })
+    if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run the latest server/phase1-to-phase5-hardening.sql migration.' })
 
     await tryAudit(supabase, {
       actorId,
@@ -78,7 +93,7 @@ export default async function handler(req, res) {
       riskLevel: 'medium',
       metadata: { consentTypes: rows.map((row) => row.consent_type), source },
     })
-    return res.status(201).json({ consents: data || rows, consentHistory: historyResult.error ? [] : (historyResult.data || historyRows), historyWarning: historyResult.error || null, message: 'Consent recorded.' })
+    return res.status(201).json({ consents: bundle?.consents || rows, consentHistory: bundle?.consentHistory || historyRows, message: 'Consent and consent history recorded atomically.' })
   }
 
   res.setHeader('Allow', 'GET, POST')

@@ -112,6 +112,14 @@ function speak(text, language = 'en') {
   window.speechSynthesis.speak(utterance)
 }
 
+function initialAssistantMode(portal) {
+  if (typeof window !== 'undefined') {
+    const requested = new URLSearchParams(window.location.search).get('assistant')
+    if (requested === 'clinical' && ['patient', 'doctor'].includes(portal)) return 'clinical'
+  }
+  return portal === 'patient' ? 'health' : 'support'
+}
+
 function getDismissedKey(portal) {
   return `gd_ai_assistant_dismissed_${portal || 'landing'}`
 }
@@ -149,7 +157,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     }
   })
   const [supportCase, setSupportCase] = useState(null)
-  const [assistantMode, setAssistantMode] = useState(portal === 'patient' ? 'health' : 'support')
+  const [assistantMode, setAssistantMode] = useState(() => initialAssistantMode(portal))
   const [assistantIdentityKey, setAssistantIdentityKey] = useState(() => {
     const actor = readClinicalActor(portal)
     return portal + ':' + (actor?.actorId || 'signed-out')
@@ -191,7 +199,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     setInput('')
     setRecordPatientId('')
     setRecordSavingId('')
-    setAssistantMode(portal === 'patient' ? 'health' : 'support')
+    setAssistantMode(initialAssistantMode(portal))
     setClinicalAccess({ loading: false, eligible: false, balance: 0, error: '' })
     setMessages([{ role: 'assistant', text: profile.greeting, routes: [] }])
   }, [assistantIdentityReady, currentAssistantIdentityKey, assistantMode, portal, profile.greeting])
@@ -296,8 +304,10 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     let recordPayload = null
     const sessionActor = readClinicalActor(portal)
     const clinicalActor = clinicalChat ? sessionActor : null
+    const requestActor = (clinicalChat || healthChat) ? sessionActor : null
     try {
       if (clinicalChat && !clinicalActor) throw new Error('Sign in with your registered patient or doctor account to use Advanced Clinical AI.')
+      if (healthChat && portal === 'patient' && !requestActor) throw new Error('Sign in to your patient account before using Health AI.')
       const moduleName = clinicalChat ? 'clinical-assistant' : healthChat ? 'health-assistant' : 'assistant'
       const response = await fetch('/api/support/tickets?module=' + moduleName, {
         method: 'POST',
@@ -308,7 +318,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
           language: languageLabels[assistantLanguage] || 'English',
           caseId: supportCase?.caseId || '',
           history: (assistantIdentityReady ? messages : []).slice(-6).map((item) => ({ role: item.role, text: item.text })),
-          ...(clinicalActor || {}),
+          ...(requestActor || {}),
         }),
       })
       const data = await response.json().catch(() => ({}))
@@ -339,7 +349,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
         answer = clinicalChat
           ? { text: data.error || 'Advanced Clinical AI could not complete this request. No tokens were deducted.', routes: [] }
           : healthChat
-            ? { text: 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
+            ? { text: data.error || 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
             : { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
       }
     } catch (error) {

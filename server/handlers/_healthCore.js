@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 
 export function db() {
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_KEY
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
   if (!url || !key) return null
   return createClient(url, key, { auth: { autoRefreshToken: false, persistSession: false } })
 }
@@ -61,7 +61,15 @@ export async function doctorHasPatientRelationship(supabase, doctorId, patientId
   const results = await Promise.all(relationshipTables.map((table) =>
     safeSelect(supabase, table, (q) => q.select('id').eq('doctor_id', doctorId).eq('patient_id', patientId).limit(1))
   ))
-  return results.some((result) => (result.data || []).length > 0)
+  if (results.some((result) => (result.data || []).length > 0)) return true
+
+  // A task explicitly assigned to this doctor for this patient is also a
+  // documented operational relationship, allowing the assigned clinician to
+  // open the linked Passport and Clinical Safety workflows.
+  const assignedTask = await safeSelect(supabase, 'gd_population_tasks', (q) =>
+    q.select('id').eq('assigned_to', doctorId).eq('patient_id', patientId).limit(1)
+  )
+  return (assignedTask.data || []).length > 0
 }
 
 export async function authorizePatientAccess(supabase, req, patientId, options = {}) {

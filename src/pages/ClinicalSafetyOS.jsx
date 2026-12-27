@@ -40,6 +40,7 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
   const [medicine, setMedicine] = useState({ name: '', dose: '', frequency: '', route: '', duration: '', quantity: '', instructions: '', allergies: '', current: '', diagnosis: '', status: 'draft' })
   const [lab, setLab] = useState({ testName: '', resultText: '', resultValue: '', unit: '', referenceRange: '', abnormalFlag: false, criticalFlag: false })
   const [summary, setSummary] = useState({ diagnosis: '', reasonForVisit: '', clinicalFindings: '', treatmentGiven: '', medicationSummary: '', labSummary: '', followUpPlan: '', redFlags: '', status: 'draft' })
+  const [labAckNotes, setLabAckNotes] = useState({})
   const [activeSection, setActiveSection] = useState(session.role === 'patient' ? 'records' : 'medication')
 
   useEffect(() => {
@@ -69,7 +70,7 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
       ])
       const payloads = await Promise.all(results.map((response) => response.json().catch(() => ({}))))
       const failed = results.findIndex((response) => !response.ok)
-      if (failed >= 0) throw new Error(payloads[failed].error || 'Clinical records could not be loaded. Run the Phase 2 SQL migration.')
+      if (failed >= 0) throw new Error(payloads[failed].error || 'Clinical records could not be loaded. Run the clinical safety database migration.')
       setRecords({
         medicationOrders: payloads[0].medicationOrders || [],
         labResults: payloads[1].labResults || [],
@@ -176,10 +177,41 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
     })
   }
 
+  async function acknowledgeLabResult(item) {
+    const acknowledgementNote = labAckNotes[item.id] || ''
+    if (item.critical_flag && acknowledgementNote.trim().length < 10) {
+      setError('For a critical result, enter a meaningful note confirming what you reviewed.')
+      return
+    }
+    setLoading(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await apiFetch('/api/clinical/medication-orders', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...actorHeaders },
+        body: JSON.stringify({
+          patientId: activePatientId,
+          labResultId: item.id,
+          acknowledgementNote,
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || 'Lab acknowledgement could not be saved.')
+      setMessage(data.message || 'Clinician acknowledgement recorded.')
+      setLabAckNotes((current) => ({ ...current, [item.id]: '' }))
+      await refreshRecords()
+    } catch (err) {
+      setError(err.message || 'Lab acknowledgement could not be saved.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8">
       <section className={`rounded-[2rem] bg-slate-950 ${embedded ? 'p-5' : 'p-8'} text-white shadow-2xl shadow-slate-900/20`}>
-        <p className="inline-flex rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-brand-50">Phase 2 · Clinical records</p>
+        <p className="inline-flex rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-brand-50">CLINICAL RECORD · SAFETY CONTROLS</p>
         <h1 className={`${embedded ? 'mt-2 text-2xl' : 'mt-4 text-4xl'} font-black`}>Clinical Safety</h1>
         <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">The clinical record for this patient: unsigned medication drafts, clinician-entered lab results, and visit summaries. Patients can review records; authorised doctors can add clinical entries.</p>
       </section>
@@ -201,7 +233,7 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
         </div>
       </section>
 
-      <nav aria-label="Phase 2 sections" className="mt-6 flex flex-wrap gap-2">
+      <nav aria-label="Clinical safety sections" className="mt-6 flex flex-wrap gap-2">
         {[
           ...(session.role === 'doctor' ? [
             { id: 'medication', label: 'Medication draft', count: records.medicationOrders.length },
@@ -300,11 +332,11 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
         <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
           <div className="border-b border-slate-200 p-5"><h3 className="font-black text-slate-900">Lab results</h3></div>
           <div className="overflow-x-auto">
-            <table className="min-w-[900px] w-full text-left text-sm">
-              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="p-4">Date</th><th className="p-4">Test</th><th className="p-4">Result</th><th className="p-4">Value / unit</th><th className="p-4">Reference</th><th className="p-4">Flags</th><th className="p-4">Status</th></tr></thead>
+            <table className="min-w-[1150px] w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="p-4">Date</th><th className="p-4">Test</th><th className="p-4">Result</th><th className="p-4">Value / unit</th><th className="p-4">Reference</th><th className="p-4">Flags</th><th className="p-4">Status</th><th className="p-4">Clinician review</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
-                {records.labResults.map((item) => <tr key={item.id} className="align-top"><td className="p-4 whitespace-nowrap">{shortDate(item.created_at)}</td><td className="p-4">{item.test_name}</td><td className="p-4 max-w-[260px] whitespace-pre-wrap">{item.result_text || '—'}</td><td className="p-4">{[item.result_value, item.unit].filter(Boolean).join(' ') || '—'}</td><td className="p-4">{item.reference_range || '—'}</td><td className="p-4">{item.critical_flag ? 'CRITICAL' : item.abnormal_flag ? 'ABNORMAL' : '—'}</td><td className="p-4">{item.status || 'uploaded'}</td></tr>)}
-                {records.labResults.length === 0 && <tr><td colSpan={7} className="p-6 text-center text-slate-500">No lab results found for this patient.</td></tr>}
+                {records.labResults.map((item) => <tr key={item.id} className="align-top"><td className="p-4 whitespace-nowrap">{shortDate(item.created_at)}</td><td className="p-4">{item.test_name}</td><td className="p-4 max-w-[260px] whitespace-pre-wrap">{item.result_text || '—'}</td><td className="p-4">{[item.result_value, item.unit].filter(Boolean).join(' ') || '—'}</td><td className="p-4">{item.reference_range || '—'}</td><td className="p-4"><span className={item.critical_flag ? 'font-black text-red-700' : item.abnormal_flag ? 'font-bold text-amber-700' : ''}>{item.critical_flag ? 'CRITICAL' : item.abnormal_flag ? 'ABNORMAL' : '—'}</span></td><td className="p-4">{item.status || 'uploaded'}</td><td className="min-w-[230px] p-4">{item.doctor_acknowledged ? <span className="font-bold text-emerald-700">Reviewed {item.acknowledged_at ? shortDate(item.acknowledged_at) : ''}</span> : session.role === 'doctor' ? <div className="space-y-2">{item.critical_flag && <textarea value={labAckNotes[item.id] || ''} onChange={(event) => setLabAckNotes((current) => ({ ...current, [item.id]: event.target.value }))} rows={3} className={areaClass} placeholder="For critical results, document what you reviewed and the immediate plan." /> }<button type="button" onClick={() => void acknowledgeLabResult(item)} disabled={loading} className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">Acknowledge reviewed</button><p className="text-[11px] leading-4 text-slate-500">Acknowledgement records review; it does not resolve the abnormality.</p></div> : <span className={item.critical_flag ? 'font-bold text-red-700' : 'text-slate-500'}>{item.critical_flag ? 'Awaiting clinician review' : 'Not acknowledged'}</span>}</td></tr>)}
+                {records.labResults.length === 0 && <tr><td colSpan={8} className="p-6 text-center text-slate-500">No lab results found for this patient.</td></tr>}
               </tbody>
             </table>
           </div>

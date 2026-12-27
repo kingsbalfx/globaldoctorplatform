@@ -8,15 +8,19 @@ import { createClient } from '@supabase/supabase-js'
 import { calculateConsultationSplitNgn, calculateLabCommissionNgn } from '../src/lib/ngPricing.js'
 import { getFairConsultationTokens, isGeneralPractitioner } from '../src/lib/consultationPricing.js'
 import pkg from 'agora-access-token'
-import healthPassportHandler from '../api/health/passport.js'
-import healthConsentHandler from '../api/health/consent.js'
-import healthCarePlanHandler from '../api/health/care-plan.js'
-import healthNotesHandler from '../api/health/notes.js'
-import healthTriageHandler from '../api/health/triage.js'
-import clinicalSafetyHandler from '../api/clinical/medication-orders.js'
-import populationHealthHandler from '../api/health/population.js'
-import aiRecordsHandler from '../api/health/ai-records.js'
-import supportTicketsHandler from '../api/support/tickets.js'
+import healthPassportHandler from './handlers/health/passport.js'
+import healthConsentHandler from './handlers/health/consent.js'
+import healthCarePlanHandler from './handlers/health/care-plan.js'
+import healthNotesHandler from './handlers/health/notes.js'
+import healthTriageHandler from './handlers/health/triage.js'
+import clinicalSafetyHandler from './handlers/clinical/medication-orders.js'
+import populationHealthHandler from './handlers/health/population.js'
+import aiRecordsHandler from './handlers/health/ai-records.js'
+import supportTicketsHandler from './handlers/support/tickets.js'
+import clinicalNotesHandler from './handlers/clinical/notes.js'
+import supportCreateHandler from './handlers/support/create.js'
+import supportIntakeHandler from './handlers/support/intake.js'
+import supportMessagesHandler from './handlers/support/messages.js'
 const { RtcTokenBuilder, RtcRole } = pkg
 
 dotenv.config()
@@ -37,6 +41,10 @@ app.all('/api/clinical/medication-orders', clinicalSafetyHandler)
 app.all('/api/health/population', populationHealthHandler)
 app.all('/api/health/ai-records', aiRecordsHandler)
 app.all('/api/support/tickets', supportTicketsHandler)
+app.all('/api/clinical/notes', clinicalNotesHandler)
+app.all('/api/support/create', supportCreateHandler)
+app.all('/api/support/intake', supportIntakeHandler)
+app.all('/api/support/messages', supportMessagesHandler)
 
 const AGORA_APP_ID = process.env.AGORA_APP_ID
 const AGORA_APP_CERTIFICATE = process.env.AGORA_APP_CERTIFICATE
@@ -46,7 +54,7 @@ const VIDEO_TURN_CREDENTIAL = String(process.env.VIDEO_TURN_CREDENTIAL || proces
 
 // ---------- Supabase server‑side client ----------
 const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_KEY
+const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
 const SUPABASE_HTTP_TIMEOUT_MS = Math.max(3000, Number(process.env.SUPABASE_HTTP_TIMEOUT_MS || 7000))
 const KORA_HTTP_TIMEOUT_MS = Math.max(3000, Number(process.env.KORA_HTTP_TIMEOUT_MS || 6500))
 
@@ -61,9 +69,6 @@ function timeoutFetch(url, options = {}) {
 }
 if (!supabaseUrl || !supabaseServiceKey) {
   console.error('❌ FATAL: Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in environment variables.')
-}
-if (supabaseUrl && supabaseServiceKey && !process.env.SUPABASE_SERVICE_ROLE_KEY) {
-  console.warn('SUPABASE_SERVICE_ROLE_KEY is not set. Falling back to anon key; database writes may fail if RLS is enabled.')
 }
 const supabase = createClient(supabaseUrl, supabaseServiceKey, {
   auth: { autoRefreshToken: false, persistSession: false },
