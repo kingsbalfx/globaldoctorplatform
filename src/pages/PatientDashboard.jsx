@@ -23,6 +23,7 @@ import PatientClinicalSummaryDownload from '../components/PatientClinicalSummary
 import VitalParametersMonitor from '../components/VitalParametersMonitor'
 import AdvancedHealthOS from './AdvancedHealthOS'
 import ClinicalSafetyOS from './ClinicalSafetyOS'
+import PopulationHealthOS from './PopulationHealthOS'
 import ConsultationRatingPrompt from '../components/ConsultationRatingPrompt'
 import { getSpecialtyInfo } from '../lib/specialtyRegistry'
 import { getFairConsultationTokens } from '../lib/consultationPricing'
@@ -512,6 +513,7 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
           { id: 'overview', label: 'Overview' },
           { id: 'health-passport', label: 'Health Passport' },
           { id: 'clinical-safety', label: 'Clinical Safety' },
+          { id: 'population-health', label: 'Population Health' },
           { id: 'appointments', label: 'Appointments' },
           { id: 'files', label: 'Files' },
           { id: 'prescriptions', label: 'Prescriptions' },
@@ -535,7 +537,7 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
         ))}
       </div>
 
-      {activeTab !== 'overview' && activeTab !== 'video' && activeTab !== 'health-passport' && activeTab !== 'clinical-safety' && (
+      {activeTab !== 'overview' && activeTab !== 'video' && activeTab !== 'health-passport' && activeTab !== 'clinical-safety' && activeTab !== 'population-health' && (
         <div className="mb-8">
           <VitalParametersMonitor
             consultationId={activeConsultationId}
@@ -652,6 +654,10 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
 
       {activeTab === 'clinical-safety' && (
         <ClinicalSafetyOS sessionOverride={{ role: 'patient', user: patient }} patientIdOverride={patient.id} embedded />
+      )}
+
+      {activeTab === 'population-health' && (
+        <PopulationHealthOS sessionOverride={{ role: 'patient', user: patient }} />
       )}
 
       {activeTab === 'files' && <PatientFileManager patientId={patient.id} />}
