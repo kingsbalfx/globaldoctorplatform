@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { test } from 'node:test'
+
+const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+const server = read('../server/index.js')
+const app = read('../src/App.jsx')
+const patientPortal = read('../src/pages/PatientDashboard.jsx')
+const doctorPortal = read('../src/pages/AdminDashboard.jsx')
+const phaseNavigation = read('../src/components/HealthPhaseNavigation.jsx')
+const populationUi = read('../src/pages/PopulationHealthOS.jsx')
+const populationApi = read('../api/health/population.js')
+const phase4Sql = read('../server/phase4-population-health.sql')
+const phase5Sql = read('../server/phase5-ai-upgrade.sql')
+const aiApi = read('../api/health/ai-records.js')
+const aiAssistant = read('../src/components/ai/HumanoidAssistant.jsx')
+const passportApi = read('../api/health/passport.js')
+const healthPassportUi = read('../src/pages/AdvancedHealthOS.jsx')
+const carePlanApi = read('../api/health/care-plan.js')
+const clinicalSafetyUi = read('../src/pages/ClinicalSafetyOS.jsx')
+
+test('Vercel Express entry mounts the Health Passport, Clinical Safety, Phase 4 and Phase 5 APIs', () => {
+  assert.match(server, /app\.all\('\/api\/health\/passport', healthPassportHandler\)/)
+  assert.match(server, /app\.all\('\/api\/health\/consent', healthConsentHandler\)/)
+  assert.match(server, /app\.all\('\/api\/health\/care-plan', healthCarePlanHandler\)/)
+  assert.match(server, /app\.all\('\/api\/health\/triage', healthTriageHandler\)/)
+  assert.match(server, /app\.all\('\/api\/clinical\/medication-orders', clinicalSafetyHandler\)/)
+  assert.match(server, /app\.all\('\/api\/health\/population', populationHealthHandler\)/)
+  assert.match(server, /app\.all\('\/api\/health\/ai-records', aiRecordsHandler\)/)
+})
+
+test('patient portal embeds its own read/write Health Passport, read-only Clinical Safety and Phase 4 data rights', () => {
+  assert.match(patientPortal, /id: 'health-passport', label: 'Health Passport'/)
+  assert.match(patientPortal, /id: 'clinical-safety', label: 'Clinical Safety'/)
+  assert.match(patientPortal, /id: 'population-health', label: 'Population Health'/)
+  assert.match(patientPortal, /<AdvancedHealthOS sessionOverride=\{\{ role: 'patient', user: patient \}\}/)
+  assert.match(patientPortal, /<ClinicalSafetyOS sessionOverride=\{\{ role: 'patient', user: patient \}\}/)
+  assert.match(patientPortal, /<PopulationHealthOS sessionOverride=\{\{ role: 'patient', user: patient \}\}/)
+  assert.match(clinicalSafetyUi, /session\.role === 'patient'.*records/s)
+})
+
+test('doctor portal embeds clinical modules in the selected patient consultation, not a generic workspace', () => {
+  assert.match(doctorPortal, /\['health-passport', 'Health Passport'\]/)
+  assert.match(doctorPortal, /\['clinical-safety', 'Clinical Safety'\]/)
+  assert.match(doctorPortal, /patientIdOverride=\{selectedConsultationPatient\.id\}/)
+  assert.match(doctorPortal, /consultationIdOverride=\{selectedConsultation\.id\}/)
+  assert.match(doctorPortal, /id: 'population-health', label: 'Population Health'/)
+  assert.match(doctorPortal, /<PopulationHealthOS sessionOverride=\{\{ role: 'doctor', user: doctor \}\}/)
+})
+
+test('the global header no longer duplicates Health Passport and Clinical Safety navigation links', () => {
+  assert.doesNotMatch(app, /navigate\('health-os'\)/)
+  assert.doesNotMatch(app, /navigate\('clinical-safety'\)/)
+  assert.match(app, /path\.startsWith\('\/population-health'\)/)
+  assert.match(phaseNavigation, /title: 'Population Health', href: '\/population-health'/)
+  assert.equal((phaseNavigation.match(/title: 'Population Health'/g) || []).length, 1)
+})
+
+test('Phase 4 is backed by persistent programme, task, campaign, stock and aggregate-metric tables', () => {
+  for (const table of [
+    'gd_population_programs',
+    'gd_population_tasks',
+    'gd_health_campaigns',
+    'gd_population_stock',
+    'gd_population_metrics',
+    'gd_patient_data_requests',
+    'gd_consent_history',
+    'gd_file_access_events',
+  ]) {
+    assert.match(phase4Sql, new RegExp('CREATE TABLE IF NOT EXISTS public\\.' + table))
+  }
+  assert.equal((phase4Sql.match(/ENABLE ROW LEVEL SECURITY/g) || []).length >= 10, true)
+  assert.match(populationApi, /getActorSession\(req\)/)
+  assert.match(populationApi, /getPlatformAdminFromRequest\(supabase, req\)/)
+  assert.match(populationApi, /eq\('assigned_to', actor\.id\)/)
+  assert.match(populationApi, /Patient accounts may only submit requests about their own data/)
+  assert.match(populationUi, /My data rights/)
+  assert.match(populationUi, /My assigned tasks/)
+  assert.match(populationUi, /Create programme/)
+})
+
+test('Phase 1 care-plan tasks flow into the Phase 4 doctor follow-up queue', () => {
+  assert.match(carePlanApi, /from\('care_plan_tasks'\)/)
+  assert.match(carePlanApi, /from\('gd_population_tasks'\)/)
+  assert.match(carePlanApi, /assigned_to: access\.actor\.id/)
+  assert.match(carePlanApi, /carePlanId: plan\.id/)
+  assert.match(healthPassportUi, /follow-up task\(s\) added to Population Health/)
+})
+
+test('Phase 5 AI outputs are deliberately saved, with patient and doctor workflows separated', () => {
+  assert.match(aiAssistant, /Save to my Health Passport/)
+  assert.match(aiAssistant, /Save advisory to patient record/)
+  assert.match(aiAssistant, /POST.*\/api\/health\/ai-records/s)
+  assert.match(aiApi, /status: 'saved_by_patient'/)
+  assert.match(aiApi, /status: 'pending_human_review'/)
+  assert.match(aiApi, /gd_staff_summaries/)
+  assert.match(passportApi, /AI-assisted clinical draft/)
+})
+
+test('only doctor-approved AI summaries are published in the patient Health Passport', () => {
+  assert.match(passportApi, /row\.status === 'approved'/)
+  assert.match(passportApi, /Doctor-approved AI-assisted summary/)
+  assert.match(aiApi, /eq\('status', 'approved'\)/)
+  assert.match(healthPassportUi, /Phase 5 · AI draft review/)
+  assert.match(healthPassportUi, /Approve for patient/)
+  assert.match(healthPassportUi, /needs_revision/)
+})
+
+test('AI approval atomically updates the summary and safety review through a restricted database function', () => {
+  assert.match(aiApi, /rpc\('gd_review_ai_summary'/)
+  assert.match(phase5Sql, /CREATE OR REPLACE FUNCTION public\.gd_review_ai_summary/)
+  assert.match(phase5Sql, /UPDATE public\.gd_staff_summaries/)
+  assert.match(phase5Sql, /UPDATE public\.gd_safety_reviews/)
+  assert.match(phase5Sql, /RAISE EXCEPTION 'Safety-review record is missing; AI review was rolled back\.'/)
+  assert.match(phase5Sql, /REVOKE ALL ON FUNCTION public\.gd_review_ai_summary/)
+  assert.match(phase5Sql, /GRANT EXECUTE ON FUNCTION public\.gd_review_ai_summary.* TO service_role/)
+  assert.match(phase5Sql, /AS \$gdc_ai_review\$/)
+  assert.match(phase5Sql, /\$gdc_ai_review\$;/)
+})
+
+test('the consolidated migration contains Phase 4 and Phase 5 reviewer workflow schema', () => {
+  const combined = read('../server/SUPABASE_PHASE1_TO_PHASE5.sql')
+  assert.match(combined, /gd_population_programs/)
+  assert.match(combined, /gd_population_tasks/)
+  assert.match(combined, /gd_staff_summaries ADD COLUMN IF NOT EXISTS reviewer_note/)
+  assert.match(combined, /gd_safety_reviews ADD COLUMN IF NOT EXISTS staff_summary_id/)
+  assert.match(combined, /gd_review_ai_summary/)
+})
