@@ -7,7 +7,7 @@ const phaseLinks = [
 
 export default function HealthPhaseNavigation({ activePhase, sessionRole = '' }) {
   const canOpenAi = ['patient', 'doctor'].includes(sessionRole)
-  const aiHref = sessionRole === 'doctor' ? '/doctor/dashboard' : '/patient'
+  const aiHref = sessionRole === 'doctor' ? '/doctor/dashboard?assistant=clinical' : '/patient?assistant=clinical'
 
   return (
     <nav aria-label="Health platform phases" className="mt-6">
