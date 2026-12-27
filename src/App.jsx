@@ -14,6 +14,7 @@ const SupportStaffInbox = lazy(() => import('./pages/SupportStaffInbox'))
 const RequestTracker = lazy(() => import('./pages/RequestTracker'))
 const AdvancedHealthOS = lazy(() => import('./pages/AdvancedHealthOS'))
 const ClinicalSafetyOS = lazy(() => import('./pages/ClinicalSafetyOS'))
+const PopulationHealthOS = lazy(() => import('./pages/PopulationHealthOS'))
 const FacilityPortal = lazy(() => import('./pages/FacilityPortal'))
 const AuthCallback = lazy(() => import('./pages/AuthCallback'))
 const PaymentSuccess = lazy(() => import('./pages/PaymentSuccess'))
@@ -30,6 +31,7 @@ function viewFromPath(pathname) {
   if (path.startsWith('/request-tracker')) return 'request-tracker'
   if (path.startsWith('/clinical-safety')) return 'clinical-safety'
   if (path.startsWith('/health-os')) return 'health-os'
+  if (path.startsWith('/population-health')) return 'population-health'
   if (path.startsWith('/patient')) return 'patient'
   if (path.startsWith('/doctor/dashboard')) return 'admin'
   if (path.startsWith('/doctor')) return 'doctor-auth'
@@ -57,6 +59,7 @@ function pathFromView(view) {
     case 'support-staff': return '/support/staff'
     case 'health-os': return '/health-os'
     case 'clinical-safety': return '/clinical-safety'
+    case 'population-health': return '/population-health'
     case 'auth-callback': return '/auth/callback'
     case 'payment-success': return '/payment-success'
     case 'reset-password': return '/reset-password'
@@ -69,18 +72,19 @@ function pathFromView(view) {
 }
 
 function portalFromView(view) {
-  if (view === 'platform-admin' || view === 'platform-admin-support' || view === 'health-os' || view === 'clinical-safety') return ''
+  if (view === 'platform-admin' || view === 'platform-admin-support' || view === 'health-os' || view === 'clinical-safety' || view === 'population-health') return ''
   if (view === 'patient' || view === 'payment-success') return 'patient'
   if (view === 'doctor-auth' || view === 'admin') return 'doctor'
   if (view === 'facility') return 'facility'
   return ''
 }
 
-function assistantPortalFromView(view) {
+function assistantPortalFromView(view, activePortal = '') {
   if (view === 'patient') return 'patient'
   if (view === 'admin') return 'doctor'
   if (view === 'facility') return 'facility'
   if (view === 'platform-admin' || view === 'platform-admin-support') return 'platform-admin'
+  if (['health-os', 'clinical-safety', 'population-health'].includes(view)) return activePortal || ''
   return ''
 }
 
@@ -91,7 +95,7 @@ function normalizeDoctorSession(authData) {
 }
 
 function isClinicalWorkspace(view) {
-  return view === 'health-os' || view === 'clinical-safety'
+  return view === 'health-os' || view === 'clinical-safety' || view === 'population-health'
 }
 
 function isOpenWorkspace(view) {
@@ -195,7 +199,7 @@ function App() {
   useEffect(() => {
     if (!authDoctor?.id) return
     if (activePortal !== 'doctor') setPortalSession('doctor')
-    if (!['admin', 'doctor-auth', 'health-os', 'clinical-safety', 'support-staff'].includes(currentView)) {
+    if (!['admin', 'doctor-auth', 'health-os', 'clinical-safety', 'population-health', 'support-staff'].includes(currentView)) {
       setCurrentView('admin')
       try { window.history.replaceState({ view: 'admin' }, '', '/doctor/dashboard') } catch { /* ignore */ }
     }
@@ -276,7 +280,7 @@ function App() {
     try { window.history.pushState({ view: 'landing' }, '', '/') } catch { /* ignore */ }
   }
 
-  const assistantPortal = assistantPortalFromView(currentView)
+  const assistantPortal = assistantPortalFromView(currentView, authAdmin ? 'platform-admin' : activePortal)
 
   return (
     <ErrorProvider>
@@ -287,10 +291,10 @@ function App() {
             <span className="text-lg font-bold text-brand-700">GlobalDoc Connect</span>
           </div>
           <div className="flex flex-wrap items-center gap-4 text-sm text-slate-600">
-            {authAdmin && <><button onClick={() => navigate('platform-admin')} className={`font-semibold ${currentView === 'platform-admin' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Platform Admin</button><button onClick={() => navigate('platform-admin-support')} className={`font-semibold ${currentView === 'platform-admin-support' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Patient Support</button></>}
+            {authAdmin && <><button onClick={() => navigate('platform-admin')} className={`font-semibold ${currentView === 'platform-admin' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Platform Admin</button><button onClick={() => navigate('population-health')} className={`font-semibold ${currentView === 'population-health' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Population Health</button><button onClick={() => navigate('platform-admin-support')} className={`font-semibold ${currentView === 'platform-admin-support' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Patient Support</button></>}
             {!activePortal && !authAdmin && <><button onClick={() => navigate('landing')} className={`hover:text-brand-700 ${currentView === 'landing' ? 'text-brand-700' : ''}`}>Home</button><button onClick={() => navigate('patient')} className={`hover:text-brand-700 ${currentView === 'patient' ? 'text-brand-700' : ''}`}>Patient Portal</button><button onClick={() => navigate('doctor-auth')} className={`hover:text-brand-700 ${currentView === 'doctor-auth' ? 'text-brand-700' : ''}`}>Doctor Portal</button><button onClick={() => navigate('facility')} className={`hover:text-brand-700 ${currentView === 'facility' ? 'text-brand-700' : ''}`}>Facility Portal</button></>}
-            {activePortal === 'patient' && <><button onClick={() => navigate('patient')} className={`font-semibold ${currentView === 'patient' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Patient Portal</button><button onClick={() => navigate('health-os')} className={`font-semibold ${currentView === 'health-os' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Health Passport</button><button onClick={() => navigate('clinical-safety')} className={`font-semibold ${currentView === 'clinical-safety' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Clinical Safety</button></>}
-            {activePortal === 'doctor' && <><button onClick={() => navigate(authDoctor ? 'admin' : 'doctor-auth')} className={`font-semibold ${currentView === 'admin' || currentView === 'doctor-auth' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Doctor Portal</button><button onClick={() => navigate('health-os')} className={`font-semibold ${currentView === 'health-os' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Health Passport</button><button onClick={() => navigate('clinical-safety')} className={`font-semibold ${currentView === 'clinical-safety' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Clinical Safety</button></>}
+            {activePortal === 'patient' && <button onClick={() => navigate('patient')} className={`font-semibold ${currentView === 'patient' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Patient Portal</button>}
+            {activePortal === 'doctor' && <button onClick={() => navigate(authDoctor ? 'admin' : 'doctor-auth')} className={`font-semibold ${currentView === 'admin' || currentView === 'doctor-auth' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Doctor Portal</button>}
             {activePortal === 'facility' && <button onClick={() => navigate('facility')} className="font-semibold text-brand-700">Facility Portal</button>}
             {activePortal === 'platform-admin' && <><button onClick={() => navigate('platform-admin')} className={`font-semibold ${currentView === 'platform-admin' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Platform Admin</button><button onClick={() => navigate('platform-admin-support')} className={`font-semibold ${currentView === 'platform-admin-support' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Patient Support</button></>}
             {(authDoctor || authAdmin || activePortal) && <button onClick={handleLogout} className="text-red-600 hover:text-red-700">Logout</button>}
@@ -302,6 +306,7 @@ function App() {
           {currentView === 'request-tracker' && <RequestTracker />}
           {currentView === 'health-os' && <AdvancedHealthOS />}
           {currentView === 'clinical-safety' && <ClinicalSafetyOS />}
+          {currentView === 'population-health' && <PopulationHealthOS adminSession={authAdmin} />}
           {currentView === 'patient' && <PatientDashboard logoutSignal={patientLogoutSignal} onSessionChange={setPortalSession} />}
           {currentView === 'doctor-auth' && <DoctorAuth onAuth={handleAuth} />}
           {currentView === 'admin' && <AdminDashboard doctor={authDoctor} onLogout={handleLogout} />}
