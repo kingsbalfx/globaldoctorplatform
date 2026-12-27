@@ -334,4 +334,119 @@ GRANT EXECUTE ON FUNCTION public.gd_create_patient_ai_intake_bundle(JSONB, JSONB
 GRANT EXECUTE ON FUNCTION public.gd_create_doctor_ai_summary_bundle(JSONB, JSONB, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION public.gd_review_ai_summary_with_event(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB) TO service_role;
 
+
+-- Phase 2 critical lab results create a Phase 4 urgent follow-up task atomically.
+CREATE OR REPLACE FUNCTION public.gd_create_lab_result_bundle(
+  p_lab_result JSONB,
+  p_passport_event JSONB,
+  p_population_task JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $gdc_lab_create$
+DECLARE
+  v_lab public.lab_results%ROWTYPE;
+  v_task public.gd_population_tasks%ROWTYPE;
+BEGIN
+  INSERT INTO public.lab_results
+  SELECT * FROM jsonb_populate_record(NULL::public.lab_results, p_lab_result)
+  RETURNING * INTO v_lab;
+
+  INSERT INTO public.health_passport_events
+  SELECT * FROM jsonb_populate_record(NULL::public.health_passport_events, p_passport_event);
+
+  IF p_population_task IS NOT NULL THEN
+    INSERT INTO public.gd_population_tasks
+    SELECT * FROM jsonb_populate_record(NULL::public.gd_population_tasks, p_population_task)
+    RETURNING * INTO v_task;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'labResult', to_jsonb(v_lab),
+    'followUpTask', CASE WHEN v_task.id IS NULL THEN NULL ELSE to_jsonb(v_task) END
+  );
+END;
+$gdc_lab_create$;
+
+-- Doctor acknowledgement records the review and closes the linked Phase 4 alert in
+-- the same transaction. It does not claim that the abnormality itself is resolved.
+CREATE OR REPLACE FUNCTION public.gd_acknowledge_lab_result_bundle(
+  p_lab_result_id TEXT,
+  p_patient_id TEXT,
+  p_doctor_id TEXT,
+  p_acknowledgement_note TEXT,
+  p_passport_event JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $gdc_lab_ack$
+DECLARE
+  v_lab public.lab_results%ROWTYPE;
+  v_task_count INTEGER := 0;
+BEGIN
+  SELECT * INTO v_lab
+  FROM public.lab_results
+  WHERE id = p_lab_result_id
+    AND patient_id = p_patient_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Lab result not found for this patient.';
+  END IF;
+
+  IF v_lab.doctor_acknowledged THEN
+    RETURN jsonb_build_object('labResult', to_jsonb(v_lab), 'followUpTaskCompleted', FALSE, 'alreadyAcknowledged', TRUE);
+  END IF;
+
+  IF v_lab.critical_flag AND length(trim(COALESCE(p_acknowledgement_note, ''))) < 10 THEN
+    RAISE EXCEPTION 'A meaningful acknowledgement note is required for a critical lab result.';
+  END IF;
+
+  UPDATE public.lab_results
+  SET doctor_acknowledged = TRUE,
+      acknowledged_at = NOW(),
+      status = CASE WHEN v_lab.critical_flag THEN 'critical_acknowledged' ELSE 'acknowledged' END,
+      metadata = COALESCE(v_lab.metadata, '{}'::jsonb) || jsonb_build_object(
+        'acknowledgement',
+        jsonb_build_object(
+          'note', COALESCE(NULLIF(trim(p_acknowledgement_note), ''), 'Reviewed by authorised clinician.'),
+          'acknowledgedBy', p_doctor_id,
+          'acknowledgedAt', NOW()
+        )
+      ),
+      updated_at = NOW()
+  WHERE id = p_lab_result_id
+    AND patient_id = p_patient_id
+  RETURNING * INTO v_lab;
+
+  UPDATE public.gd_population_tasks
+  SET status = 'completed',
+      completed_at = NOW(),
+      updated_at = NOW()
+  WHERE patient_id = p_patient_id
+    AND metadata->>'labResultId' = p_lab_result_id
+    AND status <> 'completed';
+
+  GET DIAGNOSTICS v_task_count = ROW_COUNT;
+
+  INSERT INTO public.health_passport_events
+  SELECT * FROM jsonb_populate_record(NULL::public.health_passport_events, p_passport_event);
+
+  RETURN jsonb_build_object(
+    'labResult', to_jsonb(v_lab),
+    'followUpTaskCompleted', (v_task_count > 0),
+    'alreadyAcknowledged', FALSE
+  );
+END;
+$gdc_lab_ack$;
+
+REVOKE ALL ON FUNCTION public.gd_create_lab_result_bundle(JSONB, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.gd_acknowledge_lab_result_bundle(TEXT, TEXT, TEXT, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.gd_create_lab_result_bundle(JSONB, JSONB, JSONB) TO service_role;
+GRANT EXECUTE ON FUNCTION public.gd_acknowledge_lab_result_bundle(TEXT, TEXT, TEXT, TEXT, JSONB) TO service_role;
+
 NOTIFY pgrst, 'reload schema';
