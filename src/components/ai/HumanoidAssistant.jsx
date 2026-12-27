@@ -112,6 +112,14 @@ function speak(text, language = 'en') {
   window.speechSynthesis.speak(utterance)
 }
 
+function initialAssistantMode(portal) {
+  if (typeof window !== 'undefined') {
+    const requested = new URLSearchParams(window.location.search).get('assistant')
+    if (requested === 'clinical' && ['patient', 'doctor'].includes(portal)) return 'clinical'
+  }
+  return portal === 'patient' ? 'health' : 'support'
+}
+
 function getDismissedKey(portal) {
   return `gd_ai_assistant_dismissed_${portal || 'landing'}`
 }
@@ -149,7 +157,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     }
   })
   const [supportCase, setSupportCase] = useState(null)
-  const [assistantMode, setAssistantMode] = useState(portal === 'patient' ? 'health' : 'support')
+  const [assistantMode, setAssistantMode] = useState(() => initialAssistantMode(portal))
   const [assistantIdentityKey, setAssistantIdentityKey] = useState(() => {
     const actor = readClinicalActor(portal)
     return portal + ':' + (actor?.actorId || 'signed-out')
@@ -191,7 +199,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
     setInput('')
     setRecordPatientId('')
     setRecordSavingId('')
-    setAssistantMode(portal === 'patient' ? 'health' : 'support')
+    setAssistantMode(initialAssistantMode(portal))
     setClinicalAccess({ loading: false, eligible: false, balance: 0, error: '' })
     setMessages([{ role: 'assistant', text: profile.greeting, routes: [] }])
   }, [assistantIdentityReady, currentAssistantIdentityKey, assistantMode, portal, profile.greeting])
