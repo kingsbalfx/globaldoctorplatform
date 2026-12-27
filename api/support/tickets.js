@@ -384,18 +384,16 @@ function hasCurrentHealthEmergencySignal(message) {
 const REQUIRED_AI_CONSENTS = ['medical_data_processing', 'ai_assistance']
 
 async function checkPatientAiConsent(supabase, patientId) {
-  const { data, error } = await supabase.from('patient_consents')
-    .select('consent_type,consent_given,created_at')
+  const checks = await Promise.all(REQUIRED_AI_CONSENTS.map((type) => supabase.from('patient_consents')
+    .select('consent_given,created_at')
     .eq('patient_id', patientId)
-    .in('consent_type', REQUIRED_AI_CONSENTS)
+    .eq('consent_type', type)
     .order('created_at', { ascending: false })
-    .limit(20)
-  if (error) return { ok: false, error: error.message }
-  const latest = new Map()
-  for (const row of data || []) {
-    if (!latest.has(row.consent_type)) latest.set(row.consent_type, Boolean(row.consent_given))
-  }
-  const missing = REQUIRED_AI_CONSENTS.filter((type) => latest.get(type) !== true)
+    .limit(1)
+    .maybeSingle()))
+  const failed = checks.find((result) => result.error)
+  if (failed) return { ok: false, error: failed.error.message }
+  const missing = REQUIRED_AI_CONSENTS.filter((type, index) => checks[index].data?.consent_given !== true)
   return { ok: missing.length === 0, missing }
 }
 
