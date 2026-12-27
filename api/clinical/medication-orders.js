@@ -192,11 +192,20 @@ async function createLabResult(supabase, body, req, res) {
   const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
   if (!access.ok) return jsonError(res, access.status, access.error)
   const now = new Date().toISOString()
-  const row = { id: makeId('labres'), patient_id: patientId, doctor_id: access.actor.id, lab_order_id: clean(body.labOrderId, 160) || null, test_name: testName, result_text: clean(body.resultText, 8000) || null, result_value: clean(body.resultValue, 240) || null, unit: clean(body.unit, 120) || null, reference_range: clean(body.referenceRange, 240) || null, abnormal_flag: Boolean(body.abnormalFlag), critical_flag: Boolean(body.criticalFlag), doctor_acknowledged: Boolean(body.doctorAcknowledged), status: 'uploaded', uploaded_by_type: clean(body.uploadedByType, 80) || 'facility', uploaded_by_id: clean(body.uploadedById, 160) || null, metadata: body.metadata || {}, created_at: now, updated_at: now }
+  const row = { id: makeId('labres'), patient_id: patientId, doctor_id: access.actor.id, lab_order_id: clean(body.labOrderId, 160) || null, test_name: testName, result_text: clean(body.resultText, 8000) || null, result_value: clean(body.resultValue, 240) || null, unit: clean(body.unit, 120) || null, reference_range: clean(body.referenceRange, 240) || null, abnormal_flag: Boolean(body.abnormalFlag), critical_flag: Boolean(body.criticalFlag), doctor_acknowledged: Boolean(body.doctorAcknowledged), status: body.criticalFlag ? 'critical_pending_acknowledgement' : 'uploaded', uploaded_by_type: clean(body.uploadedByType, 80) || 'facility', uploaded_by_id: clean(body.uploadedById, 160) || null, metadata: body.metadata || {}, created_at: now, updated_at: now }
   const { data, error } = await supabase.from('lab_results').insert(row).select('*').maybeSingle()
   if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase2-clinical-safety.sql in Supabase.' })
   await passportEvent(supabase, patientId, null, row.critical_flag ? 'critical_lab_result' : row.abnormal_flag ? 'abnormal_lab_result' : 'lab_result', row.test_name, row.result_text || 'Lab result uploaded', 'lab_results', row.id)
-  return res.status(201).json({ labResult: data || row, message: 'Lab result saved.' })
+  await tryAudit(supabase, {
+    actorId: access.actor.id,
+    actorType: 'doctor',
+    action: row.critical_flag ? 'critical_lab_result_recorded' : 'lab_result_recorded',
+    resourceType: 'lab_results',
+    resourceId: row.id,
+    riskLevel: row.critical_flag ? 'critical' : row.abnormal_flag ? 'high' : 'medium',
+    metadata: { patientId, testName: row.test_name, criticalFlag: row.critical_flag, abnormalFlag: row.abnormal_flag },
+  })
+  return res.status(201).json({ labResult: data || row, message: row.critical_flag ? 'Critical lab result saved and requires clinician acknowledgement.' : 'Lab result saved.' })
 }
 
 async function createSummary(supabase, body, req, res) {
@@ -300,6 +309,70 @@ async function createAssistantOutput(supabase, body, req, res) {
   return jsonError(res, 410, 'This legacy non-AI summary endpoint has been retired. Use the authenticated Health AI assistant and explicit save-to-record workflow.')
 }
 
+async function acknowledgeLabResult(supabase, req, res) {
+  const actor = getActorSession(req)
+  if (!actor) return jsonError(res, 401, 'A valid signed-in doctor session is required.')
+  if (actor.type !== 'doctor') return jsonError(res, 403, 'Only an authorised doctor can acknowledge a clinical lab result.')
+  const body = req.body || {}
+  const patientId = clean(body.patientId, 160)
+  const labResultId = clean(body.labResultId, 160)
+  const acknowledgementNote = clean(body.acknowledgementNote, 1600)
+  if (!patientId || !labResultId) return jsonError(res, 400, 'patientId and labResultId are required.')
+
+  const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
+  if (!access.ok) return jsonError(res, access.status, access.error)
+
+  const { data: existing, error: lookupError } = await supabase.from('lab_results')
+    .select('id,patient_id,test_name,critical_flag,abnormal_flag,doctor_acknowledged,metadata')
+    .eq('id', labResultId).eq('patient_id', patientId).maybeSingle()
+  if (lookupError) return jsonError(res, 500, lookupError.message, { migrationRequired: 'Run server/phase2-clinical-safety.sql in Supabase.' })
+  if (!existing) return jsonError(res, 404, 'Lab result not found for this patient.')
+  if (existing.doctor_acknowledged) return res.json({ labResult: existing, message: 'This result has already been acknowledged.' })
+  if (existing.critical_flag && acknowledgementNote.length < 10) {
+    return jsonError(res, 400, 'A meaningful acknowledgement note of at least 10 characters is required for a critical result.')
+  }
+
+  const now = new Date().toISOString()
+  const metadata = {
+    ...(existing.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}),
+    acknowledgement: {
+      note: acknowledgementNote || 'Reviewed by authorised clinician.',
+      acknowledgedBy: actor.id,
+      acknowledgedAt: now,
+    },
+  }
+  const { data: updated, error } = await supabase.from('lab_results').update({
+    doctor_acknowledged: true,
+    acknowledged_at: now,
+    status: existing.critical_flag ? 'critical_acknowledged' : 'acknowledged',
+    metadata,
+    updated_at: now,
+  }).eq('id', labResultId).eq('patient_id', patientId).select('*').maybeSingle()
+  if (error) return jsonError(res, 500, error.message)
+  if (!updated) return jsonError(res, 404, 'Lab result could not be updated.')
+
+  await passportEvent(
+    supabase,
+    patientId,
+    null,
+    existing.critical_flag ? 'critical_lab_acknowledged' : 'lab_result_acknowledged',
+    existing.critical_flag ? 'Critical lab result acknowledged' : 'Lab result acknowledged',
+    `Dr. review recorded for ${existing.test_name}. Acknowledgement does not itself resolve the clinical finding.`,
+    'lab_results',
+    labResultId,
+  )
+  await tryAudit(supabase, {
+    actorId: actor.id,
+    actorType: 'doctor',
+    action: existing.critical_flag ? 'critical_lab_result_acknowledged' : 'lab_result_acknowledged',
+    resourceType: 'lab_results',
+    resourceId: labResultId,
+    riskLevel: existing.critical_flag ? 'critical' : 'high',
+    metadata: { patientId, acknowledgementNote },
+  })
+  return res.json({ labResult: updated, message: 'Clinician acknowledgement recorded. Any required treatment, escalation or repeat testing must be documented separately.' })
+}
+
 export default async function handler(req, res) {
   const supabase = db()
   if (!supabase) return jsonError(res, 500, 'Supabase is not configured.')
@@ -311,6 +384,7 @@ export default async function handler(req, res) {
     if (module === 'compliance') return getCompliance(supabase, req, res)
     return getMedicationOrders(supabase, req, res)
   }
+  if (req.method === 'PATCH') return acknowledgeLabResult(supabase, req, res)
   if (req.method === 'POST') {
     const body = req.body || {}
     if (body.module === 'lab_result') return createLabResult(supabase, body, req, res)
@@ -321,6 +395,6 @@ export default async function handler(req, res) {
     if (['safe_navigator', 'local_language_intake', 'symptom_summary', 'doctor_summary', 'support_summary', 'safety_guardrail'].includes(body.module)) return createAssistantOutput(supabase, body, req, res)
     return createMedicationOrder(supabase, body, req, res)
   }
-  res.setHeader('Allow', 'GET, POST')
+  res.setHeader('Allow', 'GET, POST, PATCH')
   return jsonError(res, 405, 'Method not allowed.')
 }
