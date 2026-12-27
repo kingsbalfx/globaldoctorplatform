@@ -71,7 +71,44 @@ export default async function handler(req, res) {
       created_at: now,
     })).filter((task) => task.title)
 
-    if (tasks.length) await supabase.from('care_plan_tasks').insert(tasks)
+    let careTaskWarning = null
+    if (tasks.length) {
+      const taskResult = await supabase.from('care_plan_tasks').insert(tasks)
+      if (taskResult.error) careTaskWarning = `care_plan_tasks: ${taskResult.error.message}`
+    }
+
+    // Mirror actionable care-plan tasks into Phase 4 so the assigned doctor can
+    // manage follow-up from Population Health instead of losing it in a static note.
+    let populationTaskCount = 0
+    if (tasks.length) {
+      const populationTasks = tasks.map((task) => ({
+        id: makeId('poptask'),
+        program_id: null,
+        patient_id: patientId,
+        patient_code: null,
+        assigned_to: access.actor.id,
+        assigned_facility: null,
+        task_type: task.task_type || 'follow_up',
+        title: task.title,
+        details: task.details,
+        priority: 'normal',
+        due_at: task.due_at,
+        status: 'open',
+        completed_at: null,
+        created_by_type: 'doctor',
+        created_by_id: access.actor.id,
+        metadata: { source: 'patient_care_plans', carePlanId: plan.id, carePlanTaskId: task.id },
+        created_at: now,
+        updated_at: now,
+      }))
+      const populationResult = await supabase.from('gd_population_tasks').insert(populationTasks).select('id')
+      if (populationResult.error) {
+        careTaskWarning = [careTaskWarning, `gd_population_tasks: ${populationResult.error.message}`].filter(Boolean).join(' | ')
+      } else {
+        populationTaskCount = populationResult.data?.length || populationTasks.length
+      }
+    }
+
     await supabase.from('health_passport_events').insert({
       id: makeId('hpe'),
       patient_id: patientId,
@@ -95,7 +132,7 @@ export default async function handler(req, res) {
       metadata: { patientId, diagnosis: plan.diagnosis },
     })
 
-    return res.status(201).json({ carePlan: { ...(data || plan), tasks }, message: 'Care plan created.' })
+    return res.status(201).json({ carePlan: { ...(data || plan), tasks }, populationTaskCount, taskWarning: careTaskWarning, message: 'Care plan created.' })
   }
 
   res.setHeader('Allow', 'GET, POST')
