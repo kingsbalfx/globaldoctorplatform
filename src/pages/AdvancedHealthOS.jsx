@@ -200,7 +200,9 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Care plan could not be saved.')
       setCarePlan({ title: '', diagnosis: '', goals: '', instructions: '', redFlags: '', followUpDate: '' })
-      setNotice('Care plan saved.')
+      setNotice(data.taskWarning
+        ? `Care plan saved, but Phase 4 follow-up tasks need attention: ${data.taskWarning}`
+        : `Care plan saved. ${Number(data.populationTaskCount || 0)} follow-up task(s) added to Population Health.`)
       await loadPassport()
     } catch (err) {
       setError(err.message || 'Care plan could not be saved.')
