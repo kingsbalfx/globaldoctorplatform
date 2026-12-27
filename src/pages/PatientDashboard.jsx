@@ -21,6 +21,8 @@ import ProfileAvatar, { getGenderLabel } from '../components/ProfileAvatar'
 import { PortalArtBanner } from '../components/TelehealthArt'
 import PatientClinicalSummaryDownload from '../components/PatientClinicalSummaryDownload'
 import VitalParametersMonitor from '../components/VitalParametersMonitor'
+import AdvancedHealthOS from './AdvancedHealthOS'
+import ClinicalSafetyOS from './ClinicalSafetyOS'
 import ConsultationRatingPrompt from '../components/ConsultationRatingPrompt'
 import { getSpecialtyInfo } from '../lib/specialtyRegistry'
 import { getFairConsultationTokens } from '../lib/consultationPricing'
@@ -508,6 +510,8 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
       <div className="flex flex-wrap gap-2 mb-8">
         {[
           { id: 'overview', label: 'Overview' },
+          { id: 'health-passport', label: 'Health Passport' },
+          { id: 'clinical-safety', label: 'Clinical Safety' },
           { id: 'appointments', label: 'Appointments' },
           { id: 'files', label: 'Files' },
           { id: 'prescriptions', label: 'Prescriptions' },
@@ -531,7 +535,7 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
         ))}
       </div>
 
-      {activeTab !== 'overview' && activeTab !== 'video' && (
+      {activeTab !== 'overview' && activeTab !== 'video' && activeTab !== 'health-passport' && activeTab !== 'clinical-safety' && (
         <div className="mb-8">
           <VitalParametersMonitor
             consultationId={activeConsultationId}
@@ -640,6 +644,14 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
             </div>
           </div>
           </div>
+      )}
+
+      {activeTab === 'health-passport' && (
+        <AdvancedHealthOS sessionOverride={{ role: 'patient', user: patient }} patientIdOverride={patient.id} embedded />
+      )}
+
+      {activeTab === 'clinical-safety' && (
+        <ClinicalSafetyOS sessionOverride={{ role: 'patient', user: patient }} patientIdOverride={patient.id} embedded />
       )}
 
       {activeTab === 'files' && <PatientFileManager patientId={patient.id} />}
