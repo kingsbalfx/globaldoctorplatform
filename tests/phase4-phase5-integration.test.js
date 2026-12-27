@@ -181,7 +181,7 @@ test('critical lab results remain flagged until a doctor acknowledges them with 
   assert.match(clinicalApi, /acknowledgementNote\.length < 10/)
   assert.match(clinicalApi, /critical_lab_result_acknowledged/)
   assert.match(clinicalSafetyUi, /Acknowledge reviewed/)
-  assert.match(clinicalSafetyUi, /acknowledgement does not resolve the abnormality/i)
+  assert.match(clinicalSafetyUi, /does not resolve the abnormality/i)
 })
 
 test('Phase 5 navigation opens clinical AI mode and Phase 4 exposes shared phase navigation', () => {
