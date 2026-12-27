@@ -32,7 +32,7 @@ export default async function handler(req, res) {
     const consentVersion = clean(body.consentVersion, 80) || 'phase1-v1'
     const submitted = Array.isArray(body.consents) ? body.consents : []
     const rows = submitted
-      .map((item) => ({ type: clean(item.type || item.consent_type, 80), given: Boolean(item.given ?? item.consent_given) }))
+      .map((item) => ({ type: clean(item.type || item.consent_type, 80), given: item.given === true || item.consent_given === true }))
       .filter((item) => CONSENT_TYPES.includes(item.type))
       .map((item) => ({
         id: makeId('consent'),
