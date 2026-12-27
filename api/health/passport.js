@@ -136,7 +136,8 @@ export default async function handler(req, res) {
   const tables = [
     ['appointments', 'scheduled_date', 50, false, '*'],
     ['consultations_ng', 'created_at', 50, false, '*'],
-    ['patient_files', 'created_at', 50, false, 'id,patient_id,name,file_name,file_type,mime_type,file_size,uploaded_at,created_at'],
+    // Older production patient_files tables may not have uploaded_at; created_at is the portable timestamp.
+    ['patient_files', 'created_at', 50, false, 'id,patient_id,name,file_name,file_type,mime_type,file_size,created_at'],
     ['prescriptions', 'issued_at', 50, false, '*'],
     ['lab_orders', 'created_at', 50, false, '*'],
     ['patient_clinical_notes', 'created_at', 80, false, '*'],
@@ -216,8 +217,8 @@ export default async function handler(req, res) {
     file_type: file.file_type,
     mime_type: file.mime_type,
     file_size: file.file_size,
-    uploaded_at: file.uploaded_at,
-    created_at: file.created_at,
+    uploaded_at: file.uploaded_at || file.created_at || null,
+    created_at: file.created_at || null,
   }))
 
   return res.json({
