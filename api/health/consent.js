@@ -50,12 +50,24 @@ export default async function handler(req, res) {
       }))
 
     if (rows.length === 0) return jsonError(res, 400, 'At least one valid consent is required.')
+    const { data: previousRows, error: previousError } = await supabase.from('patient_consents')
+      .select('consent_type,consent_given,created_at')
+      .eq('patient_id', patientId)
+      .order('created_at', { ascending: false })
+      .limit(100)
+    if (previousError) return jsonError(res, 500, previousError.message, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
+    const previouslyGranted = new Set()
+    for (const previous of previousRows || []) {
+      if (previous.consent_given && !previouslyGranted.has(previous.consent_type)) previouslyGranted.add(previous.consent_type)
+      else if (!previouslyGranted.has(previous.consent_type)) previouslyGranted.delete(previous.consent_type)
+    }
+
     const historyRows = rows.map((row) => ({
       id: makeId('consent-history'),
       patient_id: patientId,
       patient_code: clean(body.patientCode, 160) || null,
       consent_type: row.consent_type,
-      consent_status: row.consent_given ? 'given' : 'not_given',
+      consent_status: row.consent_given ? 'given' : previouslyGranted.has(row.consent_type) ? 'withdrawn' : 'not_given',
       version: row.consent_version,
       source: row.source,
       actor_id: row.actor_id,
