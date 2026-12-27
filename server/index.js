@@ -8,6 +8,15 @@ import { createClient } from '@supabase/supabase-js'
 import { calculateConsultationSplitNgn, calculateLabCommissionNgn } from '../src/lib/ngPricing.js'
 import { getFairConsultationTokens, isGeneralPractitioner } from '../src/lib/consultationPricing.js'
 import pkg from 'agora-access-token'
+import healthPassportHandler from '../api/health/passport.js'
+import healthConsentHandler from '../api/health/consent.js'
+import healthCarePlanHandler from '../api/health/care-plan.js'
+import healthNotesHandler from '../api/health/notes.js'
+import healthTriageHandler from '../api/health/triage.js'
+import clinicalSafetyHandler from '../api/clinical/medication-orders.js'
+import populationHealthHandler from '../api/health/population.js'
+import aiRecordsHandler from '../api/health/ai-records.js'
+import supportTicketsHandler from '../api/support/tickets.js'
 const { RtcTokenBuilder, RtcRole } = pkg
 
 dotenv.config()
@@ -16,6 +25,18 @@ const app = express()
 app.use(cors())
 app.use(express.json({ limit: '8mb' }))
 app.use(express.urlencoded({ extended: true, limit: '8mb' }))
+
+// ---------- Connected Health OS, Clinical Safety, Population Health and AI APIs ----------
+// These handlers are mounted here because Vercel rewrites /api/* to this Express entry point.
+app.all('/api/health/passport', healthPassportHandler)
+app.all('/api/health/consent', healthConsentHandler)
+app.all('/api/health/care-plan', healthCarePlanHandler)
+app.all('/api/health/notes', healthNotesHandler)
+app.all('/api/health/triage', healthTriageHandler)
+app.all('/api/clinical/medication-orders', clinicalSafetyHandler)
+app.all('/api/health/population', populationHealthHandler)
+app.all('/api/health/ai-records', aiRecordsHandler)
+app.all('/api/support/tickets', supportTicketsHandler)
 
 const AGORA_APP_ID = process.env.AGORA_APP_ID
 const AGORA_APP_CERTIFICATE = process.env.AGORA_APP_CERTIFICATE
