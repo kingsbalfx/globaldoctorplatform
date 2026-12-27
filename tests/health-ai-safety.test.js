@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import handler from '../api/support/tickets.js'
-const clinicalApi = readFileSync(new URL('../api/support/tickets.js', import.meta.url), 'utf8')
+import handler from '../server/handlers/support/tickets.js'
+const clinicalApi = readFileSync(new URL('../server/handlers/support/tickets.js', import.meta.url), 'utf8')
 const billingSql = readFileSync(new URL('../server/HEALTH_AI_REGISTERED_TOKENS.sql', import.meta.url), 'utf8')
 
 
