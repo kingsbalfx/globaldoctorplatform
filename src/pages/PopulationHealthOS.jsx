@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../lib/apiFetch'
+import HealthPhaseNavigation from '../components/HealthPhaseNavigation'
 
 function loadSession(adminSession) {
   if (adminSession?.credentials?.email && adminSession?.credentials?.password) {
@@ -207,6 +208,8 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
       {error && <p role="alert" className="mt-5 whitespace-pre-wrap rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</p>}
       {notice && <p className="mt-5 rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{notice}</p>}
       {warnings.length > 0 && <p className="mt-5 rounded-2xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-800">Some Phase 4 tables are unavailable: {warnings.join(' | ')}. Run the consolidated Supabase migration before testing this workspace.</p>}
+
+      <HealthPhaseNavigation activePhase={4} sessionRole={session.role} />
 
       <div className="mt-6 flex flex-wrap gap-2">
         {(tabsByRole[session.role] || []).map(([id, label]) => (
