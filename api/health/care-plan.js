@@ -1,4 +1,4 @@
-import { clean, db, jsonError, makeId, tryAudit } from '../_healthCore.js'
+import { clean, db, jsonError, makeId, tryAudit, authorizePatientAccess } from '../_healthCore.js'
 
 async function attachTasks(supabase, plans) {
   const rows = Array.isArray(plans) ? plans : []
@@ -21,6 +21,8 @@ export default async function handler(req, res) {
   if (req.method === 'GET') {
     const patientId = clean(req.query?.patientId, 160)
     if (!patientId) return jsonError(res, 400, 'patientId is required.')
+    const access = await authorizePatientAccess(supabase, req, patientId)
+    if (!access.ok) return jsonError(res, access.status, access.error)
     const { data, error } = await supabase.from('patient_care_plans').select('*').eq('patient_id', patientId).order('created_at', { ascending: false }).limit(50)
     if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
     const plans = await attachTasks(supabase, data || [])
@@ -32,12 +34,14 @@ export default async function handler(req, res) {
     const patientId = clean(body.patientId, 160)
     const title = clean(body.title, 220)
     if (!patientId || !title) return jsonError(res, 400, 'patientId and title are required.')
+    const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
+    if (!access.ok) return jsonError(res, access.status, access.error)
 
     const now = new Date().toISOString()
     const plan = {
       id: makeId('careplan'),
       patient_id: patientId,
-      doctor_id: clean(body.doctorId, 160) || null,
+      doctor_id: access.actor.id,
       consultation_id: clean(body.consultationId, 160) || null,
       title,
       diagnosis: clean(body.diagnosis, 500) || null,
@@ -46,8 +50,8 @@ export default async function handler(req, res) {
       red_flags: clean(body.redFlags, 3000) || null,
       follow_up_date: body.followUpDate || null,
       status: clean(body.status, 40) || 'active',
-      created_by_type: clean(body.createdByType, 40) || 'system',
-      created_by_id: clean(body.createdById, 160) || clean(body.doctorId, 160) || patientId,
+      created_by_type: access.actor.type,
+      created_by_id: access.actor.id,
       created_at: now,
       updated_at: now,
     }
@@ -82,7 +86,7 @@ export default async function handler(req, res) {
     }).then(() => null, () => null)
 
     await tryAudit(supabase, {
-      actorId: plan.created_by_id,
+      actorId: access.actor.id,
       actorType: plan.created_by_type,
       action: 'care_plan_created',
       resourceType: 'patient_care_plans',
