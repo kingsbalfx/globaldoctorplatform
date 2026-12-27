@@ -501,17 +501,60 @@ async function handleHealthAssistant(req, res) {
     })
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) {
-      const messageText = payload?.error?.message || 'The health assistant could not generate a response.'
-      return res.status(response.status === 429 ? 503 : 502).json({ error: messageText, configured: true })
+      const upstreamError = payload?.error || {}
+      const upstreamCode = String(upstreamError.code || '').slice(0, 100)
+      const upstreamType = String(upstreamError.type || '').slice(0, 100)
+      const requestId = response.headers.get('x-request-id') || response.headers.get('openai-request-id') || ''
+      console.error('[GlobalDoc Health AI] OpenAI request rejected', {
+        status: response.status,
+        code: upstreamCode,
+        type: upstreamType,
+        requestId,
+        model: HEALTH_AI_MODEL,
+      })
+
+      const upstreamMessage = String(upstreamError.message || '')
+      const modelUnavailable = upstreamCode === 'model_not_found'
+        || /model.{0,40}(not found|does not exist|not available|not permitted)/i.test(upstreamMessage)
+      let messageText
+      if (response.status === 401 || response.status === 403) {
+        messageText = 'OpenAI rejected the server API key or its project permissions. Check that OPENAI_API_KEY is valid and enabled for this OpenAI project.'
+      } else if (response.status === 429) {
+        messageText = 'The OpenAI project has reached a usage or rate limit. Check API billing, project limits and rate limits, then retry.'
+      } else if (modelUnavailable) {
+        messageText = 'The configured Health AI model is not available to this API project. Check OPENAI_HEALTH_MODEL and the models enabled for the project.'
+      } else if (response.status >= 500) {
+        messageText = 'OpenAI is temporarily unable to process the Health AI request. Please retry shortly.'
+      } else {
+        messageText = 'OpenAI rejected the Health AI request. Check the server-side model configuration and request parameters.'
+      }
+      return res.status(response.status === 429 || response.status >= 500 ? 503 : 502).json({
+        error: messageText,
+        configured: true,
+        ...(requestId ? { supportReference: requestId } : {}),
+      })
     }
     const answer = supportAiOutputText(payload)
-    if (!answer) return res.status(502).json({ error: 'The health assistant returned an empty response.' })
+    if (!answer) {
+      console.error('[GlobalDoc Health AI] OpenAI returned no text output', {
+        model: HEALTH_AI_MODEL,
+        responseId: String(payload?.id || '').slice(0, 120),
+      })
+      return res.status(502).json({ error: 'OpenAI returned an empty Health AI response. Please retry.' })
+    }
     return res.json({ configured: true, answer, model: HEALTH_AI_MODEL, mode: 'health' })
   } catch (error) {
+    const errorCode = String(error?.cause?.code || error?.code || '').slice(0, 100)
+    console.error('[GlobalDoc Health AI] OpenAI request failed', {
+      name: String(error?.name || 'Error').slice(0, 80),
+      code: errorCode,
+      timedOut: error?.name === 'AbortError',
+      model: HEALTH_AI_MODEL,
+    })
     return res.status(503).json({
       error: error.name === 'AbortError'
-        ? 'The health assistant timed out. Please contact a licensed clinician or pharmacist for personal medical advice.'
-        : 'The health assistant is temporarily unavailable. Please contact a licensed clinician or pharmacist for personal medical advice.',
+        ? 'The Health AI request timed out while contacting OpenAI. Please retry shortly.'
+        : 'The Health AI server could not reach OpenAI. Check the server network connection and retry.',
     })
   } finally {
     clearTimeout(timeout)

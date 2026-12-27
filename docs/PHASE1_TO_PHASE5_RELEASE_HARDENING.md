@@ -10,9 +10,10 @@ Set these in Vercel for **Development, Preview and Production** as appropriate:
 - `SUPABASE_SERVICE_ROLE_KEY`: the server-only service-role secret. Never prefix it with `VITE_`; never expose it to browser code.
 - `VITE_SUPABASE_URL` and `VITE_SUPABASE_KEY`: browser-safe project URL and anon/public key only.
 - `JWT_SECRET`: a strong, random server-side signing secret. Keep it stable across deployments so active session proofs remain verifiable.
-- `OPENAI_API_KEY`: required for AI responses; do not expose it as a Vite variable.
+- `OPENAI_API_KEY`: required for AI responses; do not expose it as a Vite variable. Add it to every Vercel environment where the assistant will run (Production and Preview are separate targets).
+- `OPENAI_HEALTH_MODEL`: optional server-only model override for patient-facing Health AI. The default is `gpt-6.3-astra`; use a model ID enabled for your OpenAI API project.
 
-The privileged API now refuses to use the anonymous key as a substitute for the service-role key. Missing server configuration should fail closed.
+The privileged API now refuses to use the anonymous key as a substitute for the service-role key. Missing server configuration should fail closed. Patient-facing Health AI also requires a signed-in patient session and active Medical Data Processing and AI Assistance consent before it can answer personal health questions. A simple greeting is handled locally and does not require an OpenAI request. Upstream OpenAI failures are logged with status/model/request identifiers only; API keys and patient prompts are never logged.
 
 ## Supabase migration
 

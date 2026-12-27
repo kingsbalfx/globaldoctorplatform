@@ -77,6 +77,10 @@ function humanReply(text) {
   return null
 }
 
+function isSimpleHealthGreeting(value) {
+  return /^(hi|hello|hey|good morning|good afternoon|good evening|salam|assalamu alaikum)(?:\\s+there)?[!.? ]*$/i.test(String(value || '').trim())
+}
+
 function buildResponse(input, portal, supportCase) {
   const text = String(input || '').trim().toLowerCase()
   const routes = findRoutes(text)
@@ -297,6 +301,20 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
       setMessages((prev) => [...prev, { role: 'assistant', text: lockMessage, routes: clinicalChat ? [] : [{ label: 'Track Request', href: '/request-tracker' }] }])
       return
     }
+
+    // A greeting is not a clinical request and should not require login, consent or an API call.
+    if (healthChat && isSimpleHealthGreeting(cleanValue)) {
+      const greeting = 'Hello 👋 I am GlobalDoc Health AI. I can explain general health topics, medicines, warning signs and care options. To discuss your own symptoms or health records, sign in to your patient account and enable Medical Data Processing and AI Assistance in Health Passport. I cannot diagnose or prescribe.'
+      setInput('')
+      setMessages((previous) => [
+        ...previous,
+        { role: 'user', text: cleanValue },
+        { role: 'assistant', text: greeting, routes: [{ label: 'Open Patient Portal', href: '/patient' }] },
+      ])
+      if (voiceEnabled) speak(greeting, assistantLanguage)
+      return
+    }
+
     setMode('thinking')
     setMessages((prev) => [...prev, { role: 'user', text: cleanValue }])
     setInput('')
@@ -353,11 +371,20 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
             : { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
       }
     } catch (error) {
-      answer = clinicalChat
-        ? { text: error.message || 'Advanced Clinical AI is unavailable. No tokens were deducted.', routes: [] }
-        : healthChat
-          ? { text: 'The health guidance service is temporarily unavailable. I cannot safely assess symptoms or medicine questions right now. For urgent or worsening symptoms, contact local emergency services or attend the nearest emergency department. For non-urgent questions, speak with a licensed clinician or pharmacist.', routes: [] }
+      if (healthChat) {
+        const message = String(error?.message || '')
+        const missingPatientSession = /sign in to your patient account/i.test(message)
+        answer = {
+          text: missingPatientSession
+            ? 'Sign in to your patient account before asking Health AI about personal symptoms or medicines. After signing in, open Health Passport and enable Medical Data Processing and AI Assistance.'
+            : 'I could not connect to the Health AI service. Check your internet connection and try again. If the problem continues, contact GlobalDoc support so the server logs can be checked.',
+          routes: missingPatientSession ? [{ label: 'Open Patient Portal', href: '/patient' }] : [{ label: 'Contact Support', href: '/contact' }],
+        }
+      } else {
+        answer = clinicalChat
+          ? { text: error.message || 'Advanced Clinical AI is unavailable. No tokens were deducted.', routes: [] }
           : { ...answer, text: `${answer.text} (Basic navigation mode is active because the AI service is not available.)` }
+      }
     }
     const recordSaveId = recordPayload ? `${Date.now()}-${messages.length}` : null
     setMessages((prev) => [...prev, { role: 'assistant', text: answer.text, routes: answer.routes || [], savePayload: recordPayload, recordSaveId, saved: false }])
@@ -519,7 +546,7 @@ function HumanoidAssistant({ portal = 'landing', docked = true }) {
               <div>
                 <p className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold text-brand-50"><Sparkles className="h-3.5 w-3.5" /> {clinicalChat ? 'Advanced clinical support' : healthChat ? 'Health guidance' : portal === 'patient' ? 'Platform help' : profile.badge}</p>
                 <h2 className="mt-3 text-xl font-bold">{clinicalChat ? 'Advanced Clinical AI' : healthChat ? profile.title : portal === 'patient' ? 'Patient Platform Support' : profile.title}</h2>
-                <p className="mt-2 text-sm leading-6 text-brand-50/90">{clinicalChat ? 'Registered-account access · 0.10 token per completed query.' : healthChat ? 'Ask about symptoms, general health concerns, medicines, and care options.' : chatUnlocked ? 'Chat is active. Your Request ID stays visible below.' : 'Submit a new request, or track an existing request anytime.'}</p>
+                <p className="mt-2 text-sm leading-6 text-brand-50/90">{clinicalChat ? 'Registered-account access · 0.10 token per completed query.' : healthChat ? 'Ask about symptoms, general health concerns, medicines, and care options. Personal health questions require patient sign-in and active AI consent.' : chatUnlocked ? 'Chat is active. Your Request ID stays visible below.' : 'Submit a new request, or track an existing request anytime.'}</p>
               </div>
               <div className="flex items-center gap-2">
                 <button type="button" onClick={minimizeAssistant} className="flex h-9 items-center gap-1 rounded-full bg-white/10 px-3 text-sm font-semibold text-white hover:bg-white/20" aria-label="Minimize AI assistant" title="Minimize"><Minus className="h-4 w-4" /> Minimize</button>
