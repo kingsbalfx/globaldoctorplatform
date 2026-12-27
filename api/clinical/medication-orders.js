@@ -470,9 +470,9 @@ async function acknowledgeLabResult(supabase, req, res) {
     resourceType: 'lab_results',
     resourceId: labResultId,
     riskLevel: existing.critical_flag ? 'critical' : 'high',
-    metadata: { patientId, acknowledgementNote, followUpTaskCompleted: Boolean(bundle?.followUpTaskCompleted) },
+    metadata: { patientId, acknowledgementNote, followUpTaskAdvanced: Boolean(bundle?.followUpTaskAdvanced) },
   })
-  return res.json({ labResult: updated, followUpTaskCompleted: Boolean(bundle?.followUpTaskCompleted), message: 'Clinician acknowledgement recorded. Any required treatment, escalation or repeat testing must be documented separately.' })
+  return res.json({ labResult: updated, followUpTaskCompleted: Boolean(bundle?.followUpTaskCompleted), message: 'Clinician acknowledgement recorded. The linked urgent follow-up task remains open and is now in progress. Record treatment, escalation or repeat testing separately before completing that task.' })
 }
 
 export default async function handler(req, res) {
