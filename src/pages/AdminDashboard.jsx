@@ -17,6 +17,7 @@ import DoctorPatientNotes from '../components/DoctorPatientNotes'
 import DoctorAvailabilityManager from '../components/DoctorAvailabilityManager'
 import AdvancedHealthOS from './AdvancedHealthOS'
 import ClinicalSafetyOS from './ClinicalSafetyOS'
+import PopulationHealthOS from './PopulationHealthOS'
 import { PortalArtBanner } from '../components/TelehealthArt'
 import { getSpecialtyInfo } from '../lib/specialtyRegistry'
 import { apiFetch, readApiJson } from '../lib/apiFetch'
@@ -434,6 +435,7 @@ function AdminDashboard({ doctor, onLogout }) {
           { id: 'community', label: 'Community', icon: 'Chat' },
           { id: 'referrals', label: 'Referrals', icon: 'Flow' },
           { id: 'patients', label: 'Patients', icon: 'Records' },
+          { id: 'population-health', label: 'Population Health', icon: 'Population' },
           { id: 'availability', label: 'Availability', icon: 'Calendar' },
           { id: 'wallet', label: 'Financials', icon: 'Wallet' },
           { id: 'manuals', label: 'Manuals & Guides', icon: 'Guides' },
@@ -1106,6 +1108,10 @@ function AdminDashboard({ doctor, onLogout }) {
             </div>
           )}
         </div>
+      )}
+
+      {activeTab === 'population-health' && (
+        <PopulationHealthOS sessionOverride={{ role: 'doctor', user: doctor }} />
       )}
 
       {/* Notifications Tab */}
