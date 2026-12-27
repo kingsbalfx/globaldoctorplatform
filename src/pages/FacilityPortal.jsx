@@ -7,6 +7,7 @@ import LiveDocumentAlerts from '../components/LiveDocumentAlerts'
 import { useError } from '../components/ErrorHandler'
 import ProfileAvatar, { getGenderLabel } from '../components/ProfileAvatar'
 import { PortalArtBanner, TelehealthHeroArt } from '../components/TelehealthArt'
+import HealthPhaseNavigation from '../components/HealthPhaseNavigation'
 
 const FACILITY_TYPES = [
   { id: 'phc', label: 'Primary Health Care (PHC)' },
@@ -537,6 +538,7 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
     return (
       <section className="mx-auto mt-16 max-w-3xl px-6 pb-20 sm:px-8">
         <TelehealthHeroArt theme="facility" className="mb-8" />
+        <HealthPhaseNavigation activePhase={3} sessionRole="facility" />
         <div className="rounded-3xl bg-white p-10 shadow-xl shadow-slate-200/50">
           <h1 className="text-3xl font-bold text-slate-900">Facility Portal</h1>
           <p className="mt-2 text-slate-600">
@@ -611,6 +613,7 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
         body="Register walk-in patients, identify online doctors, start consultations, and keep live prescriptions or lab requests visible for the care team."
         className="mb-8"
       />
+      <HealthPhaseNavigation activePhase={3} sessionRole="facility" />
       <div className="rounded-3xl bg-white p-10 shadow-xl shadow-slate-200/50">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
