@@ -1,0 +1,337 @@
+-- GlobalDoc Connect: cross-phase clinical integrity and security hardening
+-- Apply AFTER server/SUPABASE_PHASE1_TO_PHASE5.sql.
+-- This migration is additive and safe to re-run. All privileged writes are performed
+-- by server APIs using SUPABASE_SERVICE_ROLE_KEY. No browser role receives table access.
+
+-- Phase 1-3 clinical and facility records are API-only. RLS with no anon/authenticated
+-- policies blocks direct browser access; the service-role API remains the sole access path.
+DO $gdc_rls$
+DECLARE
+  v_table TEXT;
+BEGIN
+  FOREACH v_table IN ARRAY ARRAY[
+    'patient_consents',
+    'clinical_triage_events',
+    'patient_care_plans',
+    'care_plan_tasks',
+    'clinical_soap_notes',
+    'health_passport_events',
+    'advanced_audit_events',
+    'medication_orders',
+    'medication_order_items',
+    'medication_order_checks',
+    'order_verifications',
+    'lab_results',
+    'consultation_summaries',
+    'phc_patients',
+    'facility_queue_entries',
+    'facility_referrals',
+    'pharmacy_dispense_records',
+    'lab_workflow_orders'
+  ]
+  LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', v_table);
+    EXECUTE format('REVOKE ALL ON TABLE public.%I FROM anon, authenticated', v_table);
+    EXECUTE format('GRANT ALL ON TABLE public.%I TO service_role', v_table);
+  END LOOP;
+END;
+$gdc_rls$;
+
+-- Keep consent state and its patient-visible history in one transaction.
+CREATE OR REPLACE FUNCTION public.gd_record_patient_consents(
+  p_consents JSONB,
+  p_consent_history JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $gdc_consents$
+DECLARE
+  v_consents JSONB;
+  v_history JSONB;
+BEGIN
+  IF jsonb_typeof(COALESCE(p_consents, '[]'::jsonb)) <> 'array'
+     OR jsonb_typeof(COALESCE(p_consent_history, '[]'::jsonb)) <> 'array'
+     OR jsonb_array_length(COALESCE(p_consents, '[]'::jsonb)) = 0
+     OR jsonb_array_length(COALESCE(p_consents, '[]'::jsonb)) <> jsonb_array_length(COALESCE(p_consent_history, '[]'::jsonb)) THEN
+    RAISE EXCEPTION 'Consent records and consent history must be non-empty arrays of equal length.';
+  END IF;
+
+  INSERT INTO public.patient_consents
+  SELECT * FROM jsonb_populate_recordset(NULL::public.patient_consents, p_consents);
+
+  INSERT INTO public.gd_consent_history
+  SELECT * FROM jsonb_populate_recordset(NULL::public.gd_consent_history, p_consent_history);
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.created_at DESC), '[]'::jsonb)
+  INTO v_consents
+  FROM public.patient_consents c
+  WHERE c.id IN (SELECT value->>'id' FROM jsonb_array_elements(p_consents));
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(h) ORDER BY h.created_at DESC), '[]'::jsonb)
+  INTO v_history
+  FROM public.gd_consent_history h
+  WHERE h.id IN (SELECT value->>'id' FROM jsonb_array_elements(p_consent_history));
+
+  RETURN jsonb_build_object('consents', v_consents, 'consentHistory', v_history);
+END;
+$gdc_consents$;
+
+-- Phase 1 care plan + Phase 4 operational follow-up + Health Passport event are atomic.
+CREATE OR REPLACE FUNCTION public.gd_create_care_plan_bundle(
+  p_plan JSONB,
+  p_tasks JSONB,
+  p_population_tasks JSONB,
+  p_passport_event JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $gdc_care_plan$
+DECLARE
+  v_plan public.patient_care_plans%ROWTYPE;
+  v_tasks JSONB;
+  v_population_count INTEGER;
+BEGIN
+  IF p_plan IS NULL OR jsonb_typeof(p_plan) <> 'object' THEN
+    RAISE EXCEPTION 'A care plan record is required.';
+  END IF;
+  IF jsonb_typeof(COALESCE(p_tasks, '[]'::jsonb)) <> 'array'
+     OR jsonb_typeof(COALESCE(p_population_tasks, '[]'::jsonb)) <> 'array' THEN
+    RAISE EXCEPTION 'Care plan tasks must be arrays.';
+  END IF;
+  IF jsonb_array_length(COALESCE(p_tasks, '[]'::jsonb)) <> jsonb_array_length(COALESCE(p_population_tasks, '[]'::jsonb)) THEN
+    RAISE EXCEPTION 'Every Phase 1 care-plan task must have exactly one Phase 4 follow-up task.';
+  END IF;
+
+  INSERT INTO public.patient_care_plans
+  SELECT * FROM jsonb_populate_record(NULL::public.patient_care_plans, p_plan)
+  RETURNING * INTO v_plan;
+
+  IF jsonb_array_length(COALESCE(p_tasks, '[]'::jsonb)) > 0 THEN
+    INSERT INTO public.care_plan_tasks
+    SELECT * FROM jsonb_populate_recordset(NULL::public.care_plan_tasks, p_tasks);
+
+    INSERT INTO public.gd_population_tasks
+    SELECT * FROM jsonb_populate_recordset(NULL::public.gd_population_tasks, p_population_tasks);
+  END IF;
+
+  IF p_passport_event IS NOT NULL THEN
+    INSERT INTO public.health_passport_events
+    SELECT * FROM jsonb_populate_record(NULL::public.health_passport_events, p_passport_event);
+  END IF;
+
+  SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.created_at), '[]'::jsonb)
+  INTO v_tasks
+  FROM public.care_plan_tasks t
+  WHERE t.care_plan_id = v_plan.id;
+
+  SELECT COUNT(*)::INTEGER
+  INTO v_population_count
+  FROM public.gd_population_tasks t
+  WHERE t.metadata->>'carePlanId' = v_plan.id;
+
+  RETURN jsonb_build_object(
+    'carePlan', to_jsonb(v_plan),
+    'tasks', COALESCE(v_tasks, '[]'::jsonb),
+    'populationTaskCount', v_population_count
+  );
+END;
+$gdc_care_plan$;
+
+-- Phase 4 task status and the linked Phase 1 task update are atomic.
+CREATE OR REPLACE FUNCTION public.gd_update_population_task_status(
+  p_task_id TEXT,
+  p_actor_id TEXT,
+  p_status TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $gdc_task_sync$
+DECLARE
+  v_task public.gd_population_tasks%ROWTYPE;
+  v_care_plan_task_id TEXT;
+  v_care_plan_id TEXT;
+  v_linked_task public.care_plan_tasks%ROWTYPE;
+BEGIN
+  IF p_status NOT IN ('open', 'in_progress', 'completed', 'blocked') THEN
+    RAISE EXCEPTION 'Invalid follow-up task status.';
+  END IF;
+
+  UPDATE public.gd_population_tasks
+  SET status = p_status,
+      completed_at = CASE WHEN p_status = 'completed' THEN NOW() ELSE NULL END,
+      updated_at = NOW()
+  WHERE id = p_task_id
+    AND assigned_to = p_actor_id
+  RETURNING * INTO v_task;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Assigned follow-up task not found.';
+  END IF;
+
+  v_care_plan_task_id := NULLIF(v_task.metadata->>'carePlanTaskId', '');
+  IF v_care_plan_task_id IS NOT NULL THEN
+    UPDATE public.care_plan_tasks
+    SET completed = (p_status = 'completed'),
+        completed_at = CASE WHEN p_status = 'completed' THEN NOW() ELSE NULL END
+    WHERE id = v_care_plan_task_id
+      AND patient_id = v_task.patient_id
+    RETURNING * INTO v_linked_task;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Linked Health Passport task is missing; no status changes were committed.';
+    END IF;
+
+    v_care_plan_id := v_linked_task.care_plan_id;
+    IF v_care_plan_id IS NOT NULL THEN
+      UPDATE public.patient_care_plans
+      SET status = CASE
+        WHEN NOT EXISTS (
+          SELECT 1 FROM public.care_plan_tasks t
+          WHERE t.care_plan_id = v_care_plan_id
+            AND COALESCE(t.completed, FALSE) = FALSE
+        ) THEN 'completed'
+        ELSE 'active'
+      END,
+      updated_at = NOW()
+      WHERE id = v_care_plan_id
+        AND status <> 'cancelled';
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object('task', to_jsonb(v_task), 'carePlanTaskId', v_care_plan_task_id);
+END;
+$gdc_task_sync$;
+
+-- Phase 5 patient-saved AI intake and its Health Passport event are atomic.
+CREATE OR REPLACE FUNCTION public.gd_create_patient_ai_intake_bundle(
+  p_intake JSONB,
+  p_passport_event JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $gdc_patient_ai$
+DECLARE
+  v_intake public.gd_assistant_intakes%ROWTYPE;
+BEGIN
+  INSERT INTO public.gd_assistant_intakes
+  SELECT * FROM jsonb_populate_record(NULL::public.gd_assistant_intakes, p_intake)
+  RETURNING * INTO v_intake;
+
+  INSERT INTO public.health_passport_events
+  SELECT * FROM jsonb_populate_record(NULL::public.health_passport_events, p_passport_event);
+
+  RETURN jsonb_build_object('intake', to_jsonb(v_intake));
+END;
+$gdc_patient_ai$;
+
+-- Phase 5 doctor summary, safety-review record and Health Passport event are atomic.
+CREATE OR REPLACE FUNCTION public.gd_create_doctor_ai_summary_bundle(
+  p_summary JSONB,
+  p_safety_review JSONB,
+  p_passport_event JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $gdc_doctor_ai$
+DECLARE
+  v_summary public.gd_staff_summaries%ROWTYPE;
+  v_review public.gd_safety_reviews%ROWTYPE;
+BEGIN
+  INSERT INTO public.gd_staff_summaries
+  SELECT * FROM jsonb_populate_record(NULL::public.gd_staff_summaries, p_summary)
+  RETURNING * INTO v_summary;
+
+  INSERT INTO public.gd_safety_reviews
+  SELECT * FROM jsonb_populate_record(NULL::public.gd_safety_reviews, p_safety_review)
+  RETURNING * INTO v_review;
+
+  INSERT INTO public.health_passport_events
+  SELECT * FROM jsonb_populate_record(NULL::public.health_passport_events, p_passport_event);
+
+  RETURN jsonb_build_object('staffSummary', to_jsonb(v_summary), 'safetyReview', to_jsonb(v_review));
+END;
+$gdc_doctor_ai$;
+
+-- Replace the older two-table review function with a transaction that also writes the
+-- patient-visible Passport event. The API still performs actor/session relationship checks.
+DROP FUNCTION IF EXISTS public.gd_review_ai_summary(TEXT, TEXT, TEXT, TEXT, TEXT);
+
+CREATE OR REPLACE FUNCTION public.gd_review_ai_summary_with_event(
+  p_summary_id TEXT,
+  p_patient_id TEXT,
+  p_decision TEXT,
+  p_reviewer_id TEXT,
+  p_reviewer_note TEXT,
+  p_passport_event JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $gdc_ai_review$
+DECLARE
+  v_summary public.gd_staff_summaries%ROWTYPE;
+BEGIN
+  IF p_decision NOT IN ('approved', 'rejected', 'needs_revision') THEN
+    RAISE EXCEPTION 'Invalid AI review decision.';
+  END IF;
+
+  UPDATE public.gd_staff_summaries
+  SET status = p_decision,
+      reviewer_type = 'doctor_reviewed',
+      reviewer_note = NULLIF(p_reviewer_note, ''),
+      reviewed_by = p_reviewer_id,
+      reviewed_at = NOW()
+  WHERE id = p_summary_id
+    AND patient_id = p_patient_id
+    AND status = 'pending_human_review'
+  RETURNING * INTO v_summary;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'AI clinical draft was not found or was already reviewed.';
+  END IF;
+
+  UPDATE public.gd_safety_reviews
+  SET review_result = p_decision,
+      reviewer_note = COALESCE(NULLIF(p_reviewer_note, ''), 'Doctor reviewed the AI-assisted clinical draft.'),
+      reviewed_by = p_reviewer_id,
+      reviewed_at = NOW()
+  WHERE staff_summary_id = p_summary_id
+    AND patient_id = p_patient_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Safety-review record is missing; AI review was rolled back.';
+  END IF;
+
+  INSERT INTO public.health_passport_events
+  SELECT * FROM jsonb_populate_record(NULL::public.health_passport_events, p_passport_event);
+
+  RETURN to_jsonb(v_summary);
+END;
+$gdc_ai_review$;
+
+REVOKE ALL ON FUNCTION public.gd_record_patient_consents(JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.gd_create_care_plan_bundle(JSONB, JSONB, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.gd_update_population_task_status(TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.gd_create_patient_ai_intake_bundle(JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.gd_create_doctor_ai_summary_bundle(JSONB, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.gd_review_ai_summary_with_event(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB) FROM PUBLIC, anon, authenticated;
+
+GRANT EXECUTE ON FUNCTION public.gd_record_patient_consents(JSONB, JSONB) TO service_role;
+GRANT EXECUTE ON FUNCTION public.gd_create_care_plan_bundle(JSONB, JSONB, JSONB, JSONB) TO service_role;
+GRANT EXECUTE ON FUNCTION public.gd_update_population_task_status(TEXT, TEXT, TEXT) TO service_role;
+GRANT EXECUTE ON FUNCTION public.gd_create_patient_ai_intake_bundle(JSONB, JSONB) TO service_role;
+GRANT EXECUTE ON FUNCTION public.gd_create_doctor_ai_summary_bundle(JSONB, JSONB, JSONB) TO service_role;
+GRANT EXECUTE ON FUNCTION public.gd_review_ai_summary_with_event(TEXT, TEXT, TEXT, TEXT, TEXT, JSONB) TO service_role;
+
+NOTIFY pgrst, 'reload schema';
