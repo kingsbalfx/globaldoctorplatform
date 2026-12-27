@@ -159,7 +159,7 @@ export default async function handler(req, res) {
     ['pharmacy_dispense_records', 'created_at', 50, true, '*'],
     ['lab_workflow_orders', 'created_at', 50, true, '*'],
     ['gd_assistant_intakes', 'created_at', 50, true, 'id,patient_id,patient_code,language_name,summary_text,routing_note,safety_notice,status,created_at'],
-    ['gd_staff_summaries', 'created_at', 50, false, actorType === 'doctor' ? 'id,patient_id,patient_code,summary_type,summary_text,reviewer_type,status,actor_id,consultation_id,created_at' : 'id,patient_id,patient_code,summary_type,status,created_at'],
+    ['gd_staff_summaries', 'created_at', 50, false, 'id,patient_id,patient_code,summary_type,summary_text,reviewer_type,reviewer_note,actor_id,reviewed_by,reviewed_at,status,consultation_id,created_at'],
   ]
 
   const loaded = await Promise.all(tables.map(async ([table, orderColumn, limit, supportsPatientCode, selectColumns]) => {
@@ -167,6 +167,10 @@ export default async function handler(req, res) {
     return [table, result]
   }))
   const data = Object.fromEntries(loaded.map(([table, result]) => [table, result.data]))
+  if (actorType === 'patient') {
+    // AI clinical summaries remain private until a doctor has explicitly approved them.
+    data.gd_staff_summaries = (data.gd_staff_summaries || []).filter((row) => row.status === 'approved')
+  }
   const warnings = [
     ...selectedPatient.errors,
     ...loaded.flatMap(([table, result]) => result.errors.map((message) => `${table}: ${message}`)),
@@ -196,7 +200,7 @@ export default async function handler(req, res) {
   appendItems(timeline, data.pharmacy_dispense_records, 'pharmacy_dispense', (item) => `Dispensed: ${item.medicine_name || 'Medicine'}`, (item) => item.quantity || item.status || '', (item) => item.dispensed_at || item.created_at)
   appendItems(timeline, data.lab_workflow_orders, 'lab_workflow', (item) => `Lab workflow: ${item.test_name || 'Test'}`, (item) => item.status || item.specimen_type || '', 'created_at')
   appendItems(timeline, data.gd_assistant_intakes, 'ai_health_intake', 'Patient-saved AI health intake', (item) => item.summary_text || item.routing_note || 'AI information saved by patient; not a diagnosis.', 'created_at')
-  if (actorType === 'doctor') appendItems(timeline, data.gd_staff_summaries, 'clinical_ai_draft', 'AI-assisted clinical draft', (item) => item.summary_text || 'Draft pending human review.', 'created_at')
+  appendItems(timeline, data.gd_staff_summaries, actorType === 'doctor' ? 'clinical_ai_draft' : 'clinician_approved_ai_summary', actorType === 'doctor' ? 'AI-assisted clinical draft' : 'Doctor-approved AI-assisted summary', (item) => item.summary_text || (item.status === 'pending_human_review' ? 'Draft pending human review.' : 'Reviewed summary.'), (item) => item.reviewed_at || item.created_at)
 
   const sortedTimeline = timeline
     .filter((item) => item.id)
@@ -264,7 +268,7 @@ export default async function handler(req, res) {
     clinicalNotes: data.clinical_soap_notes || [],
     triageEvents: data.clinical_triage_events || [],
     assistantIntakes: data.gd_assistant_intakes || [],
-    staffSummaries: actorType === 'doctor' ? (data.gd_staff_summaries || []) : [],
+    staffSummaries: data.gd_staff_summaries || [],
     queueEntries: data.facility_queue_entries || [],
     referrals: data.facility_referrals || [],
     pharmacyRecords: data.pharmacy_dispense_records || [],
