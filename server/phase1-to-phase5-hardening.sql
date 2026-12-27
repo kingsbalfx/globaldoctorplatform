@@ -372,8 +372,8 @@ BEGIN
 END;
 $gdc_lab_create$;
 
--- Doctor acknowledgement records the review and closes the linked Phase 4 alert in
--- the same transaction. It does not claim that the abnormality itself is resolved.
+-- Doctor acknowledgement records the review and advances the linked Phase 4 urgent task
+-- to in_progress. The task stays open until the clinician separately documents completion.
 CREATE OR REPLACE FUNCTION public.gd_acknowledge_lab_result_bundle(
   p_lab_result_id TEXT,
   p_patient_id TEXT,
