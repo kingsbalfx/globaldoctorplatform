@@ -28,10 +28,9 @@ function shortDate(value) {
 const fieldClass = 'mt-3 w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm leading-6 outline-none focus:border-brand-400'
 const areaClass = `${fieldClass} min-h-[104px] resize-y`
 
-function ClinicalSafetyOS() {
-  const session = useMemo(loadSession, [])
-  const [patientId, setPatientId] = useState(session.role === 'patient' ? session.user.id : '')
-  const [doctorId, setDoctorId] = useState(session.role === 'doctor' ? session.user.id : '')
+function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', embedded = false }) {
+  const session = useMemo(() => sessionOverride || loadSession(), [sessionOverride])
+  const [patientId, setPatientId] = useState(patientIdOverride || (session.role === 'patient' ? session.user.id : ''))
   const [loading, setLoading] = useState(false)
   const [recordsLoading, setRecordsLoading] = useState(false)
   const [message, setMessage] = useState('')
@@ -41,10 +40,19 @@ function ClinicalSafetyOS() {
   const [medicine, setMedicine] = useState({ name: '', dose: '', frequency: '', route: '', duration: '', quantity: '', instructions: '', allergies: '', current: '', diagnosis: '', status: 'draft' })
   const [lab, setLab] = useState({ testName: '', resultText: '', resultValue: '', unit: '', referenceRange: '', abnormalFlag: false, criticalFlag: false })
   const [summary, setSummary] = useState({ diagnosis: '', reasonForVisit: '', clinicalFindings: '', treatmentGiven: '', medicationSummary: '', labSummary: '', followUpPlan: '', redFlags: '', status: 'draft' })
-  const [activeSection, setActiveSection] = useState('medication')
+  const [activeSection, setActiveSection] = useState(session.role === 'patient' ? 'records' : 'medication')
 
-  const activePatientId = patientId.trim()
-  const activeDoctorId = doctorId.trim()
+  useEffect(() => {
+    if (patientIdOverride) setPatientId(patientIdOverride)
+  }, [patientIdOverride])
+
+  const activePatientId = session.role === 'patient' ? session.user?.id || '' : (patientIdOverride || patientId.trim())
+  const activeDoctorId = session.role === 'doctor' ? session.user?.id || '' : ''
+  const actorHeaders = {
+    'x-actor-type': session.role,
+    'x-actor-id': session.user?.id || '',
+    'x-session-proof': session.user?.session_proof || '',
+  }
 
   async function refreshRecords() {
     if (!activePatientId) {
@@ -55,9 +63,9 @@ function ClinicalSafetyOS() {
     try {
       const query = `patientId=${encodeURIComponent(activePatientId)}`
       const results = await Promise.all([
-        apiFetch(`/api/clinical/medication-orders?${query}`),
-        apiFetch(`/api/clinical/medication-orders?module=lab_results&${query}`),
-        apiFetch(`/api/clinical/medication-orders?module=summaries&${query}`),
+        apiFetch(`/api/clinical/medication-orders?${query}`, { headers: actorHeaders }),
+        apiFetch(`/api/clinical/medication-orders?module=lab_results&${query}`, { headers: actorHeaders }),
+        apiFetch(`/api/clinical/medication-orders?module=summaries&${query}`, { headers: actorHeaders }),
       ])
       const payloads = await Promise.all(results.map((response) => response.json().catch(() => ({}))))
       const failed = results.findIndex((response) => !response.ok)
@@ -88,7 +96,7 @@ function ClinicalSafetyOS() {
     try {
       const response = await apiFetch('/api/clinical/medication-orders', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...actorHeaders },
         body: JSON.stringify(body),
       })
       const data = await response.json().catch(() => ({}))
@@ -168,25 +176,20 @@ function ClinicalSafetyOS() {
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8">
-      <section className="rounded-[2rem] bg-slate-950 p-8 text-white shadow-2xl shadow-slate-900/20">
+      <section className={`rounded-[2rem] bg-slate-950 ${embedded ? 'p-5' : 'p-8'} text-white shadow-2xl shadow-slate-900/20`}>
         <p className="inline-flex rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-brand-50">Phase 2 · Clinical records</p>
-        <h1 className="mt-4 text-4xl font-black">Clinical Safety OS</h1>
-        <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">Structured medication orders, safety checks, lab results, and signed visit summaries. Every section below is connected to the stored records for the selected patient.</p>
+        <h1 className={`${embedded ? 'mt-2 text-2xl' : 'mt-4 text-4xl'} font-black`}>Clinical Safety</h1>
+        <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">The clinical record for this patient: unsigned medication drafts, clinician-entered lab results, and visit summaries. Patients can review records; authorised doctors can add clinical entries.</p>
       </section>
 
       {error && <p className="mt-6 whitespace-pre-wrap rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</p>}
       {message && <p className="mt-6 rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{message}</p>}
 
-      <HealthPhaseNavigation activePhase={2} sessionRole={session.role} />
+      {!embedded && <HealthPhaseNavigation activePhase={2} sessionRole={session.role} />}
 
       <section className="mt-8 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
-        <div className="grid gap-4 md:grid-cols-[1fr_1fr_auto] md:items-end">
-          <label className="text-sm font-bold text-slate-700">Patient ID
-            <input value={patientId} onChange={(event) => setPatientId(event.target.value)} className={fieldClass} placeholder="Select or enter patient ID" />
-          </label>
-          <label className="text-sm font-bold text-slate-700">Doctor ID
-            <input value={doctorId} onChange={(event) => setDoctorId(event.target.value)} className={fieldClass} placeholder="Doctor account ID" />
-          </label>
+        <div className="grid gap-4 md:grid-cols-[1fr_auto] md:items-end">
+          <div className="rounded-2xl bg-slate-50 p-4"><p className="text-xs font-bold uppercase text-slate-500">Selected patient</p><p className="mt-1 break-all text-sm font-semibold text-slate-800">{activePatientId || 'No patient selected'}</p><p className="mt-1 text-xs text-slate-500">{session.role === 'patient' ? 'Your own records' : patientIdOverride ? 'Patient selected from this consultation' : 'A linked patient record'}</p></div>
           <button type="button" onClick={refreshRecords} disabled={!activePatientId || recordsLoading} className="rounded-2xl bg-slate-900 px-5 py-3 text-sm font-bold text-white disabled:opacity-40">{recordsLoading ? 'Refreshing…' : 'Refresh records'}</button>
         </div>
         <div className="mt-4 grid grid-cols-3 gap-3">
@@ -198,10 +201,12 @@ function ClinicalSafetyOS() {
 
       <nav aria-label="Phase 2 sections" className="mt-6 flex flex-wrap gap-2">
         {[
-          { id: 'medication', label: 'Medication order', count: records.medicationOrders.length },
-          { id: 'labs', label: 'Lab results', count: records.labResults.length },
-          { id: 'consultation', label: 'Consultation summary', count: records.summaries.length },
-          { id: 'records', label: 'Saved records', count: records.medicationOrders.length + records.labResults.length + records.summaries.length },
+          ...(session.role === 'doctor' ? [
+            { id: 'medication', label: 'Medication draft', count: records.medicationOrders.length },
+            { id: 'labs', label: 'Lab results', count: records.labResults.length },
+            { id: 'consultation', label: 'Consultation summary', count: records.summaries.length },
+          ] : []),
+          { id: 'records', label: 'Patient records', count: records.medicationOrders.length + records.labResults.length + records.summaries.length },
         ].map((section) => (
           <button
             key={section.id}
@@ -216,10 +221,10 @@ function ClinicalSafetyOS() {
       </nav>
 
       <div className="mt-8 space-y-6">
-        {activeSection === 'medication' && (
+        {session.role === 'doctor' && activeSection === 'medication' && (
         <form onSubmit={saveMedicine} className="min-w-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
           <h2 className="text-xl font-black text-slate-900">Medication order</h2>
-          <p className="mt-1 text-sm text-slate-500">Stores the prescription order, signature/verification workflow data, and safety warnings. No full interaction database is included.</p>
+          <p className="mt-1 text-sm text-slate-500">Saves an unsigned medication draft and the basic safety checks available in this release. This is not an e-prescription and is not digitally signed.</p>
           <label className="mt-4 block text-sm font-bold text-slate-700">Diagnosis / clinical indication<input value={medicine.diagnosis} onChange={(event) => setMedicine((current) => ({ ...current, diagnosis: event.target.value }))} className={fieldClass} /></label>
           <label className="mt-3 block text-sm font-bold text-slate-700">Medicine name<input value={medicine.name} onChange={(event) => setMedicine((current) => ({ ...current, name: event.target.value }))} className={fieldClass} /></label>
           <label className="mt-3 block text-sm font-bold text-slate-700">Dose<input value={medicine.dose} onChange={(event) => setMedicine((current) => ({ ...current, dose: event.target.value }))} className={fieldClass} placeholder="Enter dose" /></label>
@@ -230,12 +235,12 @@ function ClinicalSafetyOS() {
           <label className="mt-3 block text-sm font-bold text-slate-700">Instructions<textarea value={medicine.instructions} onChange={(event) => setMedicine((current) => ({ ...current, instructions: event.target.value }))} rows={4} className={areaClass} placeholder="Additional instructions…" /></label>
           <label className="mt-3 block text-sm font-bold text-slate-700">Known allergies (one per line)<textarea value={medicine.allergies} onChange={(event) => setMedicine((current) => ({ ...current, allergies: event.target.value }))} rows={4} className={areaClass} placeholder="Enter each known allergy on a new line" /></label>
           <label className="mt-3 block text-sm font-bold text-slate-700">Current medicines (one per line)<textarea value={medicine.current} onChange={(event) => setMedicine((current) => ({ ...current, current: event.target.value }))} rows={4} className={areaClass} placeholder="Enter each current medicine on a new line" /></label>
-          <label className="mt-3 block text-sm font-bold text-slate-700">Order status<select value={medicine.status} onChange={(event) => setMedicine((current) => ({ ...current, status: event.target.value }))} className={fieldClass}><option>draft</option><option>issued</option></select></label>
+          <p className="mt-3 rounded-2xl bg-amber-50 p-3 text-xs leading-5 text-amber-800">All orders are saved as unsigned drafts. Issuing or signing a prescription is not enabled in this release.</p>
           <button type="submit" disabled={loading || !activePatientId || !activeDoctorId} className="mt-4 w-full rounded-2xl bg-brand-700 px-4 py-3 text-sm font-bold text-white hover:bg-brand-600 disabled:bg-slate-300">{loading ? 'Saving…' : 'Save medication order'}</button>
         </form>
         )}
 
-        {activeSection === 'labs' && (
+        {session.role === 'doctor' && activeSection === 'labs' && (
         <form onSubmit={saveLab} className="min-w-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
           <h2 className="text-xl font-black text-slate-900">Lab result workflow</h2>
           <p className="mt-1 text-sm text-slate-500">Stores typed result fields and abnormal/critical flags for clinician review.</p>
@@ -252,7 +257,7 @@ function ClinicalSafetyOS() {
         </form>
         )}
 
-        {activeSection === 'consultation' && (
+        {session.role === 'doctor' && activeSection === 'consultation' && (
         <form onSubmit={saveSummary} className="min-w-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
           <h2 className="text-xl font-black text-slate-900">Consultation summary</h2>
           <p className="mt-1 text-sm text-slate-500">Record the clinician-approved summary, follow-up plan, and safety-net advice.</p>
@@ -273,7 +278,7 @@ function ClinicalSafetyOS() {
       {activeSection === 'records' && (
       <section className="mt-8 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div><h2 className="text-2xl font-black text-slate-900">Saved clinical records</h2><p className="mt-1 text-sm text-slate-500">These tables are loaded from Supabase for the patient ID above.</p></div>
+          <div><h2 className="text-2xl font-black text-slate-900">Saved clinical records</h2><p className="mt-1 text-sm text-slate-500">These tables are loaded from the same patient record used by the Health Passport.</p></div>
           <button type="button" onClick={refreshRecords} disabled={!activePatientId || recordsLoading} className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-bold text-white disabled:opacity-40">{recordsLoading ? 'Loading…' : 'Reload tables'}</button>
         </div>
 
@@ -318,7 +323,7 @@ function ClinicalSafetyOS() {
       </section>
       )}
 
-      {output && <details className="mt-8 rounded-3xl bg-slate-950 p-5 text-xs text-slate-100"><summary className="cursor-pointer font-bold">Latest API response</summary><pre className="mt-4 overflow-auto whitespace-pre-wrap">{JSON.stringify(output, null, 2)}</pre></details>}
+      {output && session.role === 'doctor' && <details className="mt-8 rounded-3xl bg-slate-950 p-5 text-xs text-slate-100"><summary className="cursor-pointer font-bold">Latest API response</summary><pre className="mt-4 overflow-auto whitespace-pre-wrap">{JSON.stringify(output, null, 2)}</pre></details>}
     </main>
   )
 }
