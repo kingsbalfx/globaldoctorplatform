@@ -159,6 +159,8 @@ test('hardening migration secures Phase 1-3 tables and grants transaction functi
   assert.match(hardeningSql, /gd_update_population_task_status/)
   assert.match(hardeningSql, /gd_create_doctor_ai_summary_bundle/)
   assert.match(hardeningSql, /gd_record_patient_consents/)
+  assert.match(hardeningSql, /CREATE OR REPLACE FUNCTION public\.gd_patient_has_ai_consent/)
+  assert.match(hardeningSql, /Current patient consent is required before publishing an AI-assisted summary/)
 })
 
 test('privileged APIs require server-only Supabase service-role credentials', () => {
