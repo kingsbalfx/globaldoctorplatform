@@ -72,8 +72,8 @@ function Empty({ children = 'No records yet.' }) {
   return <p className="rounded-2xl bg-slate-50 p-4 text-sm text-slate-500">{children}</p>
 }
 
-export default function PopulationHealthOS({ adminSession = null }) {
-  const session = useMemo(() => loadSession(adminSession), [adminSession])
+export default function PopulationHealthOS({ adminSession = null, sessionOverride = null }) {
+  const session = useMemo(() => sessionOverride || loadSession(adminSession), [adminSession, sessionOverride])
   const [board, setBoard] = useState(emptyBoard)
   const [activeTab, setActiveTab] = useState('overview')
   const [loading, setLoading] = useState(false)
