@@ -1877,7 +1877,7 @@ BEGIN
   END IF;
 
   IF v_lab.doctor_acknowledged THEN
-    RETURN jsonb_build_object('labResult', to_jsonb(v_lab), 'followUpTaskCompleted', FALSE, 'alreadyAcknowledged', TRUE);
+    RETURN jsonb_build_object('labResult', to_jsonb(v_lab), 'followUpTaskAdvanced', FALSE, 'alreadyAcknowledged', TRUE);
   END IF;
 
   IF v_lab.critical_flag AND length(trim(COALESCE(p_acknowledgement_note, ''))) < 10 THEN
