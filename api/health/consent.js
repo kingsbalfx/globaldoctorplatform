@@ -57,9 +57,11 @@ export default async function handler(req, res) {
       .limit(100)
     if (previousError) return jsonError(res, 500, previousError.message, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
     const previouslyGranted = new Set()
+    const seenConsentTypes = new Set()
     for (const previous of previousRows || []) {
-      if (previous.consent_given && !previouslyGranted.has(previous.consent_type)) previouslyGranted.add(previous.consent_type)
-      else if (!previouslyGranted.has(previous.consent_type)) previouslyGranted.delete(previous.consent_type)
+      if (seenConsentTypes.has(previous.consent_type)) continue
+      seenConsentTypes.add(previous.consent_type)
+      if (previous.consent_given) previouslyGranted.add(previous.consent_type)
     }
 
     const historyRows = rows.map((row) => ({
