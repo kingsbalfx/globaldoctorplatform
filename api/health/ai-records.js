@@ -8,6 +8,24 @@ import {
   tryAudit,
 } from '../_healthCore.js'
 
+const REQUIRED_AI_CONSENTS = ['medical_data_processing', 'ai_assistance']
+
+async function hasRequiredAiConsent(supabase, patientId) {
+  const { data, error } = await supabase.from('patient_consents')
+    .select('consent_type,consent_given,created_at')
+    .eq('patient_id', patientId)
+    .in('consent_type', REQUIRED_AI_CONSENTS)
+    .order('created_at', { ascending: false })
+    .limit(20)
+  if (error) return { ok: false, error: error.message }
+  const latest = new Map()
+  for (const row of data || []) {
+    if (!latest.has(row.consent_type)) latest.set(row.consent_type, Boolean(row.consent_given))
+  }
+  const missing = REQUIRED_AI_CONSENTS.filter((type) => latest.get(type) !== true)
+  return { ok: missing.length === 0, missing }
+}
+
 export default async function handler(req, res) {
   const supabase = db()
   if (!supabase) return jsonError(res, 500, 'Supabase is not configured.')
@@ -112,6 +130,9 @@ export default async function handler(req, res) {
     if (!sourceText || !summaryText) return jsonError(res, 400, 'Source text and the AI summary are required.')
 
     if (actor.type === 'patient') {
+      const consent = await hasRequiredAiConsent(supabase, actor.id)
+      if (consent.error) return jsonError(res, 500, consent.error, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
+      if (!consent.ok) return jsonError(res, 403, 'Saving AI-generated information requires your latest Medical Data Processing and AI Assistance consent. Update your choices in Health Passport first.', { requiredConsents: consent.missing })
       const row = {
         id: makeId('ai-intake'),
         patient_id: actor.id,
@@ -151,6 +172,9 @@ export default async function handler(req, res) {
     if (!patientId) return jsonError(res, 400, 'Enter the patient ID to attach this advisory summary to a patient record.')
     const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
     if (!access.ok) return jsonError(res, access.status, access.error)
+    const consent = await hasRequiredAiConsent(supabase, patientId)
+    if (consent.error) return jsonError(res, 500, consent.error, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
+    if (!consent.ok) return jsonError(res, 403, 'Saving a doctor AI advisory requires the patient\'s latest Medical Data Processing and AI Assistance consent.', { requiredConsents: consent.missing })
     const consultationId = clean(body.consultationId, 160) || null
 
     const summary = {
