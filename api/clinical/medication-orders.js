@@ -1,4 +1,4 @@
-import { clean, db, jsonError, makeId, tryAudit } from '../_healthCore.js'
+import { clean, db, jsonError, makeId, tryAudit, authorizePatientAccess, getActorSession } from '../_healthCore.js'
 
 function listFrom(value) {
   if (Array.isArray(value)) return value.map((item) => clean(item, 160)).filter(Boolean)
@@ -84,11 +84,28 @@ async function getMedicationOrders(supabase, req, res) {
   const patientId = clean(req.query?.patientId, 160)
   const doctorId = clean(req.query?.doctorId, 160)
   const code = clean(req.query?.code, 160)
+  if (code) {
+    // The high-entropy verification code is a bearer reference; return status only, never patient data.
+    const { data, error } = await supabase.from('medication_orders')
+      .select('id,status,verification_code,issued_at,expires_at,created_at')
+      .eq('verification_code', code).maybeSingle()
+    if (error) return jsonError(res, 500, error.message)
+    if (!data || (data.expires_at && new Date(data.expires_at).getTime() < Date.now())) return jsonError(res, 404, 'Medication order code is invalid or expired.')
+    return res.json({ verification: data })
+  }
+
+  const actor = getActorSession(req)
+  if (!actor) return jsonError(res, 401, 'A valid patient or doctor session is required.')
+  if (patientId) {
+    const access = await authorizePatientAccess(supabase, req, patientId)
+    if (!access.ok) return jsonError(res, access.status, access.error)
+  } else if (!doctorId || actor.type !== 'doctor' || doctorId !== actor.id) {
+    return jsonError(res, 403, 'Use a patient ID linked to your session, or your own doctor ID.')
+  }
+
   let query = supabase.from('medication_orders').select('*').order('created_at', { ascending: false }).limit(50)
-  if (code) query = query.eq('verification_code', code)
-  else if (patientId) query = query.eq('patient_id', patientId)
-  else if (doctorId) query = query.eq('doctor_id', doctorId)
-  else return jsonError(res, 400, 'patientId, doctorId, or code is required.')
+  if (patientId) query = query.eq('patient_id', patientId)
+  if (doctorId) query = query.eq('doctor_id', doctorId)
   const { data, error } = await query
   if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase2-clinical-safety.sql in Supabase.' })
   return res.json({ medicationOrders: await hydrateOrders(supabase, data || []) })
@@ -96,13 +113,10 @@ async function getMedicationOrders(supabase, req, res) {
 
 async function getSimpleTable(supabase, req, res, table, key) {
   const patientId = clean(req.query?.patientId, 160)
-  const code = clean(req.query?.patientCode, 160)
-  const facilityId = clean(req.query?.facilityId, 160)
-  let query = supabase.from(table).select('*').order('created_at', { ascending: false }).limit(80)
-  if (patientId) query = query.eq('patient_id', patientId)
-  if (code) query = query.eq('patient_code', code)
-  if (facilityId && ['phc_patients', 'facility_queue_entries', 'pharmacy_dispense_records', 'lab_workflow_orders'].includes(table)) query = query.eq('facility_id', facilityId)
-  const { data, error } = await query
+  if (!patientId) return jsonError(res, 400, 'patientId is required.')
+  const access = await authorizePatientAccess(supabase, req, patientId)
+  if (!access.ok) return jsonError(res, access.status, access.error)
+  const { data, error } = await supabase.from(table).select('*').eq('patient_id', patientId).order('created_at', { ascending: false }).limit(80)
   if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run phase migrations in Supabase.' })
   return res.json({ [key]: data || [] })
 }
@@ -126,27 +140,32 @@ async function getOperations(supabase, req, res) {
 
 async function getCompliance(supabase, req, res) {
   const patientId = clean(req.query?.patientId, 160)
-  const code = clean(req.query?.patientCode, 160)
+  if (!patientId) return jsonError(res, 400, 'patientId is required.')
+  const access = await authorizePatientAccess(supabase, req, patientId)
+  if (!access.ok) return jsonError(res, access.status, access.error)
   const [permissions, fileLogs, dataRequests, consentHistory, securitySteps] = await Promise.all([
-    supabase.from('gd_role_permissions').select('*').order('created_at', { ascending: false }).limit(80),
-    supabase.from('gd_file_access_events').select('*').order('created_at', { ascending: false }).limit(80),
-    supabase.from('gd_patient_data_requests').select('*').order('created_at', { ascending: false }).limit(80),
-    supabase.from('gd_consent_history').select('*').order('created_at', { ascending: false }).limit(80),
-    supabase.from('gd_admin_security_steps').select('*').order('created_at', { ascending: false }).limit(80),
+    supabase.from('gd_role_permissions').select('role_name,permission_key,permission_scope,allowed,description').order('created_at', { ascending: false }).limit(80),
+    supabase.from('gd_file_access_events').select('*').eq('patient_id', patientId).order('created_at', { ascending: false }).limit(80),
+    supabase.from('gd_patient_data_requests').select('*').eq('patient_id', patientId).order('created_at', { ascending: false }).limit(80),
+    supabase.from('gd_consent_history').select('*').eq('patient_id', patientId).order('created_at', { ascending: false }).limit(80),
+    supabase.from('gd_admin_security_steps').select('id,user_id,user_type,method_name,status,verified_at,created_at').eq('user_id', access.actor.id).order('created_at', { ascending: false }).limit(40),
   ])
   const errors = [permissions.error, fileLogs.error, dataRequests.error, consentHistory.error, securitySteps.error].filter(Boolean).map((error) => error.message)
   if (errors.length) return jsonError(res, 500, errors.join(' | '), { migrationRequired: 'Run server/phase4-population-health.sql in Supabase.' })
-  return res.json({ permissions: permissions.data || [], fileLogs: fileLogs.data || [], dataRequests: dataRequests.data || [], consentHistory: consentHistory.data || [], securitySteps: securitySteps.data || [], patientId, patientCode: code })
+  return res.json({ permissions: permissions.data || [], fileLogs: fileLogs.data || [], dataRequests: dataRequests.data || [], consentHistory: consentHistory.data || [], securitySteps: securitySteps.data || [], patientId })
 }
 
-async function createMedicationOrder(supabase, body, res) {
+async function createMedicationOrder(supabase, body, req, res) {
   const patientId = clean(body.patientId, 160)
-  const doctorId = clean(body.doctorId, 160)
   const items = Array.isArray(body.items) ? body.items : []
-  if (!patientId || !doctorId || !items.length) return jsonError(res, 400, 'patientId, doctorId, and at least one medicine item are required.')
+  if (!patientId || !items.length) return jsonError(res, 400, 'patientId and at least one medicine item are required.')
+  const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
+  if (!access.ok) return jsonError(res, access.status, access.error)
+  const doctorId = access.actor.id
+  if (body.status === 'issued') return jsonError(res, 409, 'This release only saves unsigned draft orders. The verified prescription-signing workflow is not implemented.')
   const now = new Date().toISOString()
   const verificationCode = makeId('rxv').toUpperCase()
-  const order = { id: makeId('medorder'), patient_id: patientId, doctor_id: doctorId, consultation_id: clean(body.consultationId, 160) || null, diagnosis: clean(body.diagnosis, 800) || null, patient_age: clean(body.patientAge, 80) || null, pregnancy_status: clean(body.pregnancyStatus, 80) || null, allergies: listFrom(body.allergies), current_medications: listFrom(body.currentMedications), status: clean(body.status, 40) || 'draft', verification_code: verificationCode, verification_url: `/verify-medication-order?code=${encodeURIComponent(verificationCode)}`, expires_at: body.expiresAt || null, issued_at: body.status === 'issued' ? now : null, metadata: body.metadata || {}, created_at: now, updated_at: now }
+  const order = { id: makeId('medorder'), patient_id: patientId, doctor_id: doctorId, consultation_id: clean(body.consultationId, 160) || null, diagnosis: clean(body.diagnosis, 800) || null, patient_age: clean(body.patientAge, 80) || null, pregnancy_status: clean(body.pregnancyStatus, 80) || null, allergies: listFrom(body.allergies), current_medications: listFrom(body.currentMedications), status: 'draft', verification_code: verificationCode, verification_url: `/verify-medication-order?code=${encodeURIComponent(verificationCode)}`, expires_at: body.expiresAt || null, issued_at: null, metadata: body.metadata || {}, created_at: now, updated_at: now }
   const cleanItems = items.map((item) => ({ id: makeId('meditem'), order_id: order.id, medicine_name: medicineName(item), dose: clean(item.dose, 120) || null, route: clean(item.route, 120) || null, frequency: clean(item.frequency, 120) || null, duration: clean(item.duration, 120) || null, quantity: clean(item.quantity, 120) || null, instructions: clean(item.instructions, 1000) || null, allow_substitution: Boolean(item.allowSubstitution), refill_count: Number(item.refillCount || 0), created_at: now })).filter((item) => item.medicine_name)
   if (!cleanItems.length) return jsonError(res, 400, 'At least one medicine name is required.')
   const checkDrafts = buildChecks(items, order.allergies, order.current_medications, order.pregnancy_status, order.patient_age)
@@ -160,22 +179,26 @@ async function createMedicationOrder(supabase, body, res) {
   return res.status(201).json({ medicationOrder: { ...(result.data || order), items: cleanItems, safetyChecks: checks }, message: 'Medication order saved with safety checks.' })
 }
 
-async function createLabResult(supabase, body, res) {
+async function createLabResult(supabase, body, req, res) {
   const patientId = clean(body.patientId, 160)
   const testName = clean(body.testName, 240)
   if (!patientId || !testName) return jsonError(res, 400, 'patientId and testName are required.')
+  const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
+  if (!access.ok) return jsonError(res, access.status, access.error)
   const now = new Date().toISOString()
-  const row = { id: makeId('labres'), patient_id: patientId, doctor_id: clean(body.doctorId, 160) || null, lab_order_id: clean(body.labOrderId, 160) || null, test_name: testName, result_text: clean(body.resultText, 8000) || null, result_value: clean(body.resultValue, 240) || null, unit: clean(body.unit, 120) || null, reference_range: clean(body.referenceRange, 240) || null, abnormal_flag: Boolean(body.abnormalFlag), critical_flag: Boolean(body.criticalFlag), doctor_acknowledged: Boolean(body.doctorAcknowledged), status: 'uploaded', uploaded_by_type: clean(body.uploadedByType, 80) || 'facility', uploaded_by_id: clean(body.uploadedById, 160) || null, metadata: body.metadata || {}, created_at: now, updated_at: now }
+  const row = { id: makeId('labres'), patient_id: patientId, doctor_id: access.actor.id, lab_order_id: clean(body.labOrderId, 160) || null, test_name: testName, result_text: clean(body.resultText, 8000) || null, result_value: clean(body.resultValue, 240) || null, unit: clean(body.unit, 120) || null, reference_range: clean(body.referenceRange, 240) || null, abnormal_flag: Boolean(body.abnormalFlag), critical_flag: Boolean(body.criticalFlag), doctor_acknowledged: Boolean(body.doctorAcknowledged), status: 'uploaded', uploaded_by_type: clean(body.uploadedByType, 80) || 'facility', uploaded_by_id: clean(body.uploadedById, 160) || null, metadata: body.metadata || {}, created_at: now, updated_at: now }
   const { data, error } = await supabase.from('lab_results').insert(row).select('*').maybeSingle()
   if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase2-clinical-safety.sql in Supabase.' })
   await passportEvent(supabase, patientId, null, row.critical_flag ? 'critical_lab_result' : row.abnormal_flag ? 'abnormal_lab_result' : 'lab_result', row.test_name, row.result_text || 'Lab result uploaded', 'lab_results', row.id)
   return res.status(201).json({ labResult: data || row, message: 'Lab result saved.' })
 }
 
-async function createSummary(supabase, body, res) {
+async function createSummary(supabase, body, req, res) {
   const patientId = clean(body.patientId, 160)
-  const doctorId = clean(body.doctorId, 160)
-  if (!patientId || !doctorId) return jsonError(res, 400, 'patientId and doctorId are required.')
+  if (!patientId) return jsonError(res, 400, 'patientId is required.')
+  const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
+  if (!access.ok) return jsonError(res, access.status, access.error)
+  const doctorId = access.actor.id
   const now = new Date().toISOString()
   const status = clean(body.status, 40) || 'draft'
   const row = { id: makeId('summary'), consultation_id: clean(body.consultationId, 160) || null, patient_id: patientId, doctor_id: doctorId, reason_for_visit: clean(body.reasonForVisit, 2000) || null, clinical_findings: clean(body.clinicalFindings, 4000) || null, diagnosis: clean(body.diagnosis, 1000) || null, treatment_given: clean(body.treatmentGiven, 4000) || null, medication_summary: clean(body.medicationSummary, 4000) || null, lab_summary: clean(body.labSummary, 4000) || null, follow_up_plan: clean(body.followUpPlan, 4000) || null, red_flags: clean(body.redFlags, 4000) || null, patient_friendly_summary: clean(body.patientFriendlySummary, 8000) || buildPatientSummary(body), status, finalized_at: status === 'final' ? now : null, metadata: body.metadata || {}, created_at: now, updated_at: now }
@@ -267,13 +290,13 @@ export default async function handler(req, res) {
   }
   if (req.method === 'POST') {
     const body = req.body || {}
-    if (body.module === 'lab_result') return createLabResult(supabase, body, res)
-    if (body.module === 'consultation_summary') return createSummary(supabase, body, res)
+    if (body.module === 'lab_result') return createLabResult(supabase, body, req, res)
+    if (body.module === 'consultation_summary') return createSummary(supabase, body, req, res)
     if (body.module === 'phc_patient') return createPhcPatient(supabase, body, res)
     if (['queue', 'referral', 'pharmacy', 'lab_workflow'].includes(body.module)) return createPhase3Operation(supabase, body, res)
     if (['role_permission', 'file_access_log', 'patient_data_request', 'consent_history', 'security_step'].includes(body.module)) return createCompliance(supabase, body, res)
     if (['safe_navigator', 'local_language_intake', 'symptom_summary', 'doctor_summary', 'support_summary', 'safety_guardrail'].includes(body.module)) return createAssistantOutput(supabase, body, res)
-    return createMedicationOrder(supabase, body, res)
+    return createMedicationOrder(supabase, body, req, res)
   }
   res.setHeader('Allow', 'GET, POST')
   return jsonError(res, 405, 'Method not allowed.')
