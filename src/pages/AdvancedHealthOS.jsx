@@ -67,9 +67,9 @@ function PassportTable({ title, rows = [], columns = [], emptyText = 'No records
   )
 }
 
-function AdvancedHealthOS() {
-  const session = useMemo(loadSession, [])
-  const [patientId, setPatientId] = useState(session.role === 'patient' ? session.user.id : '')
+function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', embedded = false }) {
+  const session = useMemo(() => sessionOverride || loadSession(), [sessionOverride])
+  const [patientId, setPatientId] = useState(patientIdOverride || (session.role === 'patient' ? session.user.id : ''))
   const [passport, setPassport] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -81,7 +81,19 @@ function AdvancedHealthOS() {
   const [note, setNote] = useState({ patientId: '', consultationId: '', subjective: '', objective: '', assessment: '', plan: '', diagnosis: '', followUp: '', status: 'draft' })
   const [activeSection, setActiveSection] = useState('overview')
 
-  const activePatientId = session.role === 'patient' ? session.user.id : patientId.trim()
+  useEffect(() => {
+    if (patientIdOverride) {
+      setPatientId(patientIdOverride)
+      setNote((current) => ({ ...current, patientId: patientIdOverride }))
+    }
+  }, [patientIdOverride])
+
+  const activePatientId = session.role === 'patient' ? session.user.id : (patientIdOverride || patientId.trim())
+  const actorHeaders = {
+    'x-actor-type': session.role,
+    'x-actor-id': session.user?.id || '',
+    'x-session-proof': session.user?.session_proof || '',
+  }
 
   const loadPassport = async () => {
     if (!activePatientId) return
@@ -122,11 +134,9 @@ function AdvancedHealthOS() {
     try {
       const response = await apiFetch('/api/health/consent', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...actorHeaders },
         body: JSON.stringify({
           patientId: activePatientId,
-          actorType: session.role || 'patient',
-          actorId: session.user?.id || activePatientId,
           consents: consentItems.map((item) => ({ type: item.type, given: Boolean(consents[item.type]) })),
           source: 'advanced_health_os_page',
         }),
@@ -151,7 +161,7 @@ function AdvancedHealthOS() {
     try {
       const response = await apiFetch('/api/health/triage', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...actorHeaders },
         body: JSON.stringify({ patientId: activePatientId || undefined, patientName: session.user?.name, ...triage, source: 'advanced_health_os_page' }),
       })
       const data = await response.json().catch(() => ({}))
@@ -174,12 +184,9 @@ function AdvancedHealthOS() {
     try {
       const response = await apiFetch('/api/health/care-plan', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...actorHeaders },
         body: JSON.stringify({
           patientId: activePatientId,
-          doctorId: session.role === 'doctor' ? session.user.id : undefined,
-          createdByType: session.role || 'system',
-          createdById: session.user?.id || activePatientId,
           ...carePlan,
           tasks: [
             carePlan.followUpDate ? { title: 'Attend follow-up', details: carePlan.instructions, dueAt: carePlan.followUpDate, taskType: 'follow_up' } : null,
@@ -209,8 +216,8 @@ function AdvancedHealthOS() {
     try {
       const response = await apiFetch('/api/health/notes', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...note, doctorId: session.user.id }),
+        headers: { 'Content-Type': 'application/json', ...actorHeaders },
+        body: JSON.stringify({ ...note, patientId: patientIdOverride || note.patientId || activePatientId }),
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Care note could not be saved.')
@@ -244,16 +251,16 @@ function AdvancedHealthOS() {
 
   return (
     <main className="mx-auto max-w-7xl px-6 py-10 sm:px-8">
-      <section className="overflow-hidden rounded-[2rem] bg-slate-950 p-8 text-white shadow-2xl shadow-slate-900/20">
+      <section className={`overflow-hidden rounded-[2rem] bg-slate-950 ${embedded ? 'p-5' : 'p-8'} text-white shadow-2xl shadow-slate-900/20`}>
         <p className="inline-flex items-center rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-cyan-100">Phase 1 Advanced Health OS</p>
-        <h1 className="mt-4 text-4xl font-black">Health Passport, Consent, Triage, Care Plans, and Clinical Notes</h1>
-        <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">This is the safe foundation for making GlobalDoc more advanced: longitudinal patient memory, consent capture, emergency red-flag intake, care plans, and structured doctor notes.</p>
+        <h1 className={`${embedded ? 'mt-2 text-2xl' : 'mt-4 text-4xl'} font-black`}>Health Passport</h1>
+        <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">One longitudinal record shared across patient and authorised care-team views. Consent, triage, visits, medicines, laboratory data, and follow-up are connected to the same patient record.</p>
       </section>
 
       {error && <p className="mt-6 rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</p>}
       {notice && <p className="mt-6 rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{notice}</p>}
 
-      <HealthPhaseNavigation activePhase={1} sessionRole={session.role} />
+      {!embedded && <HealthPhaseNavigation activePhase={1} sessionRole={session.role} />}
       <nav aria-label="Phase 1 sections" className="mt-5 flex flex-wrap gap-2">
         {[
           { id: 'overview', label: 'Overview', detail: 'Profile, consent and triage' },
@@ -293,14 +300,14 @@ function AdvancedHealthOS() {
           </div>}
           <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
             <div className="flex items-center justify-between gap-3"><div><h2 className="font-black text-slate-900">Current session</h2><p className="mt-1 text-sm text-slate-500">{session.role ? `${session.role}: ${session.user?.name || session.user?.email || session.user?.id}` : 'No patient or doctor session found.'}</p></div><button type="button" onClick={loadPassport} disabled={!activePatientId || loading} className="rounded-full bg-slate-100 p-3 text-slate-700 hover:bg-slate-200 disabled:opacity-40"><RefreshCw className="h-4 w-4" /></button></div>
-            {session.role !== 'patient' && <label className="mt-4 block text-sm font-bold text-slate-700">Patient ID<input value={patientId} onChange={(event) => setPatientId(event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 outline-none focus:border-brand-400" placeholder="patient id" /></label>}
+            {session.role !== 'patient' && !patientIdOverride && <label className="mt-4 block text-sm font-bold text-slate-700">Patient ID<input value={patientId} onChange={(event) => setPatientId(event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 px-4 py-3 outline-none focus:border-brand-400" placeholder="patient id" /></label>}
           </div>
 
-          <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
+          {session.role === 'patient' && <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
             <div className="flex items-start gap-3"><ShieldCheck className="h-5 w-5 text-brand-700" /><div><h2 className="font-black text-slate-900">Consent center</h2><p className="text-sm text-slate-500">Capture versioned consent before advanced care workflows.</p></div></div>
             <div className="mt-4 space-y-3">{consentItems.map((item) => <label key={item.type} className="flex gap-3 rounded-2xl bg-slate-50 p-3 text-sm"><input type="checkbox" checked={Boolean(consents[item.type])} onChange={(event) => setConsents((current) => ({ ...current, [item.type]: event.target.checked }))} className="mt-1" /><span><span className="font-bold text-slate-900">{item.label}</span><span className="mt-1 block text-xs leading-5 text-slate-500">{item.help}</span></span></label>)}</div>
             <button type="button" onClick={submitConsents} disabled={!activePatientId || loading} className="mt-4 w-full rounded-2xl bg-brand-700 px-4 py-3 text-sm font-bold text-white hover:bg-brand-600 disabled:bg-slate-300">Save consent</button>
-          </div>
+          </div>}
 
           <form onSubmit={submitTriage} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50">
             <div className="flex items-start gap-3"><AlertTriangle className="h-5 w-5 text-red-600" /><div><h2 className="font-black text-slate-900">Emergency red-flag triage</h2><p className="text-sm text-slate-500">Detect urgent symptoms and route safely.</p></div></div>
@@ -468,11 +475,11 @@ function AdvancedHealthOS() {
       {activeSection === 'care' && (
         <section className="mt-8 space-y-6">
           <div className="grid gap-6 lg:grid-cols-2">
-            <form onSubmit={submitCarePlan} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50"><div className="flex items-start gap-3"><ClipboardCheck className="h-5 w-5 text-emerald-700" /><div><h2 className="font-black text-slate-900">Care plan builder</h2><p className="text-sm text-slate-500">Create follow-up instructions after a consultation.</p></div></div><input value={carePlan.title} onChange={(event) => setCarePlan((current) => ({ ...current, title: event.target.value }))} className="mt-4 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Plan title" /><input value={carePlan.diagnosis} onChange={(event) => setCarePlan((current) => ({ ...current, diagnosis: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Diagnosis / issue" /><textarea value={carePlan.goals} onChange={(event) => setCarePlan((current) => ({ ...current, goals: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Goals" /><textarea value={carePlan.instructions} onChange={(event) => setCarePlan((current) => ({ ...current, instructions: event.target.value }))} rows={3} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Instructions" /><textarea value={carePlan.redFlags} onChange={(event) => setCarePlan((current) => ({ ...current, redFlags: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Danger signs" /><input type="datetime-local" value={carePlan.followUpDate} onChange={(event) => setCarePlan((current) => ({ ...current, followUpDate: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" /><button type="submit" disabled={!activePatientId || loading} className="mt-4 w-full rounded-2xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-600 disabled:bg-slate-300">Save care plan</button></form>
+            {session.role === 'doctor' && <form onSubmit={submitCarePlan} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50"><div className="flex items-start gap-3"><ClipboardCheck className="h-5 w-5 text-emerald-700" /><div><h2 className="font-black text-slate-900">Care plan builder</h2><p className="text-sm text-slate-500">Create follow-up instructions after a consultation.</p></div></div><input value={carePlan.title} onChange={(event) => setCarePlan((current) => ({ ...current, title: event.target.value }))} className="mt-4 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Plan title" /><input value={carePlan.diagnosis} onChange={(event) => setCarePlan((current) => ({ ...current, diagnosis: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Diagnosis / issue" /><textarea value={carePlan.goals} onChange={(event) => setCarePlan((current) => ({ ...current, goals: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Goals" /><textarea value={carePlan.instructions} onChange={(event) => setCarePlan((current) => ({ ...current, instructions: event.target.value }))} rows={3} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Instructions" /><textarea value={carePlan.redFlags} onChange={(event) => setCarePlan((current) => ({ ...current, redFlags: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Danger signs" /><input type="datetime-local" value={carePlan.followUpDate} onChange={(event) => setCarePlan((current) => ({ ...current, followUpDate: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" /><button type="submit" disabled={!activePatientId || loading} className="mt-4 w-full rounded-2xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-600 disabled:bg-slate-300">Save care plan</button></form>}
             <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50"><h2 className="font-black text-slate-900">Active care plans</h2><div className="mt-4 space-y-3">{carePlans.length === 0 && <p className="rounded-2xl bg-slate-50 p-4 text-sm text-slate-500">No care plans yet.</p>}{carePlans.map((plan) => <div key={plan.id} className="rounded-2xl bg-slate-50 p-4"><p className="font-bold text-slate-900">{plan.title || plan.plan_title || 'Care plan'}</p><p className="mt-1 text-sm text-slate-600">{plan.diagnosis || 'No diagnosis listed'}</p><p className="mt-2 text-xs font-bold uppercase text-slate-400">{plan.status}</p></div>)}</div></div>
           </div>
 
-          {session.role === 'doctor' && <form onSubmit={submitNote} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50"><div className="flex items-start gap-3"><ClipboardCheck className="h-5 w-5 text-violet-700" /><div><h2 className="font-black text-slate-900">Structured care note</h2><p className="text-sm text-slate-500">SOAP foundation for doctor documentation.</p></div></div><div className="mt-4 grid gap-3 sm:grid-cols-3"><input value={note.patientId} onChange={(event) => setNote((current) => ({ ...current, patientId: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Patient ID" /><input value={note.consultationId} onChange={(event) => setNote((current) => ({ ...current, consultationId: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Consultation ID" /><select value={note.status} onChange={(event) => setNote((current) => ({ ...current, status: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none"><option>draft</option><option>signed</option></select></div><div className="mt-3 grid gap-3 sm:grid-cols-2"><textarea value={note.subjective} onChange={(event) => setNote((current) => ({ ...current, subjective: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Subjective" /><textarea value={note.objective} onChange={(event) => setNote((current) => ({ ...current, objective: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Objective" /><textarea value={note.assessment} onChange={(event) => setNote((current) => ({ ...current, assessment: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Assessment" /><textarea value={note.plan} onChange={(event) => setNote((current) => ({ ...current, plan: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Plan" /></div><div className="mt-3 grid gap-3 sm:grid-cols-2"><input value={note.diagnosis} onChange={(event) => setNote((current) => ({ ...current, diagnosis: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Diagnosis" /><input value={note.followUp} onChange={(event) => setNote((current) => ({ ...current, followUp: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Follow-up" /></div><button type="submit" disabled={loading} className="mt-4 rounded-2xl bg-violet-700 px-5 py-3 text-sm font-bold text-white hover:bg-violet-600 disabled:bg-slate-300">Save care note</button></form>}
+          {session.role === 'doctor' && <form onSubmit={submitNote} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50"><div className="flex items-start gap-3"><ClipboardCheck className="h-5 w-5 text-violet-700" /><div><h2 className="font-black text-slate-900">Structured care note</h2><p className="text-sm text-slate-500">SOAP foundation for doctor documentation. Final status is a workflow state, not a digital signature.</p></div></div><div className="mt-4 grid gap-3 sm:grid-cols-3"><input value={note.patientId} onChange={(event) => setNote((current) => ({ ...current, patientId: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Patient ID" /><input value={note.consultationId} onChange={(event) => setNote((current) => ({ ...current, consultationId: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Consultation ID" /><select value={note.status} onChange={(event) => setNote((current) => ({ ...current, status: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none"><option>draft</option><option>final</option></select></div><div className="mt-3 grid gap-3 sm:grid-cols-2"><textarea value={note.subjective} onChange={(event) => setNote((current) => ({ ...current, subjective: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Subjective" /><textarea value={note.objective} onChange={(event) => setNote((current) => ({ ...current, objective: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Objective" /><textarea value={note.assessment} onChange={(event) => setNote((current) => ({ ...current, assessment: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Assessment" /><textarea value={note.plan} onChange={(event) => setNote((current) => ({ ...current, plan: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Plan" /></div><div className="mt-3 grid gap-3 sm:grid-cols-2"><input value={note.diagnosis} onChange={(event) => setNote((current) => ({ ...current, diagnosis: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Diagnosis" /><input value={note.followUp} onChange={(event) => setNote((current) => ({ ...current, followUp: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Follow-up" /></div><button type="submit" disabled={loading} className="mt-4 rounded-2xl bg-violet-700 px-5 py-3 text-sm font-bold text-white hover:bg-violet-600 disabled:bg-slate-300">Save care note</button></form>}
         </section>
       )}
 
