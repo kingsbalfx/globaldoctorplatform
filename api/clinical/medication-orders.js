@@ -472,7 +472,7 @@ async function acknowledgeLabResult(supabase, req, res) {
     riskLevel: existing.critical_flag ? 'critical' : 'high',
     metadata: { patientId, acknowledgementNote, followUpTaskAdvanced: Boolean(bundle?.followUpTaskAdvanced) },
   })
-  return res.json({ labResult: updated, followUpTaskCompleted: Boolean(bundle?.followUpTaskCompleted), message: 'Clinician acknowledgement recorded. The linked urgent follow-up task remains open and is now in progress. Record treatment, escalation or repeat testing separately before completing that task.' })
+  return res.json({ labResult: updated, followUpTaskAdvanced: Boolean(bundle?.followUpTaskAdvanced), message: 'Clinician acknowledgement recorded. The linked urgent follow-up task remains open and is now in progress. Record treatment, escalation or repeat testing separately before completing that task.' })
 }
 
 export default async function handler(req, res) {
