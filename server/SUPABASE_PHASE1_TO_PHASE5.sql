@@ -1298,7 +1298,7 @@ RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
-AS $
+AS $gdc_ai_review$
 DECLARE
   v_summary public.gd_staff_summaries%ROWTYPE;
 BEGIN
@@ -1335,7 +1335,7 @@ BEGIN
 
   RETURN to_jsonb(v_summary);
 END;
-$;
+$gdc_ai_review$;
 
 REVOKE ALL ON FUNCTION public.gd_review_ai_summary(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.gd_review_ai_summary(TEXT, TEXT, TEXT, TEXT, TEXT) TO service_role;
