@@ -76,6 +76,11 @@ export default async function handler(req, res) {
     }
     const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
     if (!access.ok) return jsonError(res, access.status, access.error)
+    if (decision === 'approved') {
+      const consent = await hasRequiredAiConsent(supabase, patientId)
+      if (consent.error) return jsonError(res, 500, consent.error, { migrationRequired: 'Run server/phase1-health-os.sql in Supabase.' })
+      if (!consent.ok) return jsonError(res, 403, 'The patient has withdrawn or has not granted the required AI and medical-data consent. This summary cannot be published to the patient.', { requiredConsents: consent.missing })
+    }
 
     const { data: existing, error: lookupError } = await supabase.from('gd_staff_summaries')
       .select('id,patient_id,actor_id,status,summary_type')
