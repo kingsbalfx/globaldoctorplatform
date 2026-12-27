@@ -61,7 +61,15 @@ export async function doctorHasPatientRelationship(supabase, doctorId, patientId
   const results = await Promise.all(relationshipTables.map((table) =>
     safeSelect(supabase, table, (q) => q.select('id').eq('doctor_id', doctorId).eq('patient_id', patientId).limit(1))
   ))
-  return results.some((result) => (result.data || []).length > 0)
+  if (results.some((result) => (result.data || []).length > 0)) return true
+
+  // A task explicitly assigned to this doctor for this patient is also a
+  // documented operational relationship, allowing the assigned clinician to
+  // open the linked Passport and Clinical Safety workflows.
+  const assignedTask = await safeSelect(supabase, 'gd_population_tasks', (q) =>
+    q.select('id').eq('assigned_to', doctorId).eq('patient_id', patientId).limit(1)
+  )
+  return (assignedTask.data || []).length > 0
 }
 
 export async function authorizePatientAccess(supabase, req, patientId, options = {}) {
