@@ -1,8 +1,8 @@
--- GlobalDoctorConnect - Phase 5 AI Upgrade
--- Safe intake summaries, doctor-facing summaries, support summaries and guardrail audit records.
--- AI outputs are assistive text only and require human review. This migration does not store raw audio.
+-- GlobalDoctorConnect - Phase 5 AI workflow persistence
+-- AI output is advisory only. Doctor-generated content remains pending human review.
+-- No automated diagnosis, e-prescribing, prescription signature or autonomous clinical action is enabled.
 
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS public.gd_assistant_intakes (
   id TEXT PRIMARY KEY,
@@ -12,7 +12,9 @@ CREATE TABLE IF NOT EXISTS public.gd_assistant_intakes (
   intake_text TEXT,
   summary_text TEXT,
   routing_note TEXT DEFAULT 'human review',
-  safety_notice TEXT DEFAULT 'summary only',
+  safety_notice TEXT DEFAULT 'AI information only; not a diagnosis',
+  actor_id TEXT,
+  status TEXT DEFAULT 'saved',
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -21,10 +23,15 @@ CREATE TABLE IF NOT EXISTS public.gd_staff_summaries (
   id TEXT PRIMARY KEY,
   patient_id TEXT,
   patient_code TEXT,
-  summary_type TEXT DEFAULT 'doctor',
+  summary_type TEXT DEFAULT 'doctor_advisory',
   source_text TEXT,
   summary_text TEXT NOT NULL,
-  reviewer_type TEXT DEFAULT 'staff',
+  reviewer_type TEXT DEFAULT 'doctor_unreviewed',
+  actor_id TEXT,
+  consultation_id TEXT,
+  status TEXT DEFAULT 'pending_human_review',
+  reviewed_by TEXT,
+  reviewed_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -42,36 +49,67 @@ CREATE TABLE IF NOT EXISTS public.gd_safety_reviews (
   id TEXT PRIMARY KEY,
   user_id TEXT,
   user_type TEXT,
+  patient_id TEXT,
+  patient_code TEXT,
+  consultation_id TEXT,
   source_text TEXT,
-  review_result TEXT DEFAULT 'safe_summary_only',
+  review_result TEXT DEFAULT 'pending_human_review',
   reviewer_note TEXT,
+  reviewed_by TEXT,
+  reviewed_at TIMESTAMPTZ,
+  metadata JSONB DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_gd_assistant_intakes_patient ON public.gd_assistant_intakes(patient_id, patient_code);
-CREATE INDEX IF NOT EXISTS idx_gd_staff_summaries_patient ON public.gd_staff_summaries(patient_id, patient_code, summary_type);
-CREATE INDEX IF NOT EXISTS idx_gd_support_summaries_request ON public.gd_support_summaries(request_id);
-CREATE INDEX IF NOT EXISTS idx_gd_safety_reviews_user ON public.gd_safety_reviews(user_id, user_type);
-
+-- Additive compatibility for Phase 5 tables created by the first migration.
 ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS patient_code TEXT;
 ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS language_name TEXT DEFAULT 'English';
 ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS intake_text TEXT;
 ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS summary_text TEXT;
 ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS routing_note TEXT DEFAULT 'human review';
-ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS safety_notice TEXT DEFAULT 'summary only';
+ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS safety_notice TEXT DEFAULT 'AI information only; not a diagnosis';
+ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS actor_id TEXT;
+ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'saved';
+ALTER TABLE public.gd_assistant_intakes ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
 ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS patient_code TEXT;
-ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS summary_type TEXT DEFAULT 'doctor';
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS summary_type TEXT DEFAULT 'doctor_advisory';
 ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS source_text TEXT;
 ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS summary_text TEXT;
-ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS reviewer_type TEXT DEFAULT 'staff';
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS reviewer_type TEXT DEFAULT 'doctor_unreviewed';
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS actor_id TEXT;
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS consultation_id TEXT;
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'pending_human_review';
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS reviewed_by TEXT;
+ALTER TABLE public.gd_staff_summaries ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
+
 ALTER TABLE public.gd_support_summaries ADD COLUMN IF NOT EXISTS request_id TEXT;
 ALTER TABLE public.gd_support_summaries ADD COLUMN IF NOT EXISTS requester_name TEXT;
 ALTER TABLE public.gd_support_summaries ADD COLUMN IF NOT EXISTS source_text TEXT;
 ALTER TABLE public.gd_support_summaries ADD COLUMN IF NOT EXISTS summary_text TEXT;
 ALTER TABLE public.gd_support_summaries ADD COLUMN IF NOT EXISTS urgency TEXT DEFAULT 'normal';
+
 ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS user_type TEXT;
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS patient_id TEXT;
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS patient_code TEXT;
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS consultation_id TEXT;
 ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS source_text TEXT;
-ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS review_result TEXT DEFAULT 'safe_summary_only';
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS review_result TEXT DEFAULT 'pending_human_review';
 ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS reviewer_note TEXT;
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS reviewed_by TEXT;
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
+ALTER TABLE public.gd_safety_reviews ADD COLUMN IF NOT EXISTS metadata JSONB DEFAULT '{}'::jsonb;
+
+CREATE INDEX IF NOT EXISTS idx_gd_assistant_intakes_patient ON public.gd_assistant_intakes(patient_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_gd_staff_summaries_patient ON public.gd_staff_summaries(patient_id, patient_code, summary_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_gd_staff_summaries_actor ON public.gd_staff_summaries(actor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_gd_support_summaries_request ON public.gd_support_summaries(request_id);
+CREATE INDEX IF NOT EXISTS idx_gd_safety_reviews_user ON public.gd_safety_reviews(user_id, user_type, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_gd_safety_reviews_patient ON public.gd_safety_reviews(patient_id, created_at DESC);
+
+ALTER TABLE public.gd_assistant_intakes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.gd_staff_summaries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.gd_support_summaries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.gd_safety_reviews ENABLE ROW LEVEL SECURITY;
 
 NOTIFY pgrst, 'reload schema';
