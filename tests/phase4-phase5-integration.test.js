@@ -97,7 +97,7 @@ test('Phase 1 care-plan tasks flow into the Phase 4 doctor follow-up queue', () 
   assert.match(hardeningSql, /carePlanTaskId/)
   assert.match(populationApi, /rpc\('gd_update_population_task_status'/)
   assert.match(populationApi, /carePlanSyncWarning/)
-  assert.match(populationUi, /originating Phase 1 care-plan task could not be synchronised/)
+  assert.match(populationUi, /originating care-plan task could not be synchronised/)
 })
 
 test('legacy Phase 3 and Phase 4 writes are not exposed as anonymous patient-ID operations', () => {
@@ -124,7 +124,7 @@ test('only doctor-approved AI summaries are published in the patient Health Pass
   assert.match(passportApi, /row\.status === 'approved'/)
   assert.match(passportApi, /Doctor-approved AI-assisted summary/)
   assert.match(aiApi, /eq\('status', 'approved'\)/)
-  assert.match(healthPassportUi, /Phase 5 · AI draft review/)
+  assert.match(healthPassportUi, /CLINICAL INTELLIGENCE · AI DRAFT REVIEW/)
   assert.match(healthPassportUi, /Approve for patient/)
   assert.match(healthPassportUi, /needs_revision/)
 })
