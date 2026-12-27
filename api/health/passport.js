@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { clean, db, jsonError, safeSelect, tryAudit } from '../_healthCore.js'
+import { clean, db, jsonError, makeId, safeSelect, tryAudit } from '../_healthCore.js'
 
 function verifyActorSessionProof(proof, actorType, actorId) {
   const secret = String(process.env.JWT_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
@@ -158,6 +158,8 @@ export default async function handler(req, res) {
     ['facility_referrals', 'created_at', 50, true, '*'],
     ['pharmacy_dispense_records', 'created_at', 50, true, '*'],
     ['lab_workflow_orders', 'created_at', 50, true, '*'],
+    ['gd_assistant_intakes', 'created_at', 50, true, 'id,patient_id,patient_code,language_name,summary_text,routing_note,safety_notice,status,created_at'],
+    ['gd_staff_summaries', 'created_at', 50, false, actorType === 'doctor' ? 'id,patient_id,patient_code,summary_type,summary_text,reviewer_type,status,actor_id,consultation_id,created_at' : 'id,patient_id,patient_code,summary_type,status,created_at'],
   ]
 
   const loaded = await Promise.all(tables.map(async ([table, orderColumn, limit, supportsPatientCode, selectColumns]) => {
@@ -193,11 +195,28 @@ export default async function handler(req, res) {
   appendItems(timeline, data.facility_referrals, 'facility_referral', (item) => `Referral: ${item.specialty || item.to_facility_id || 'Care team'}`, (item) => item.reason || item.status || '', 'created_at')
   appendItems(timeline, data.pharmacy_dispense_records, 'pharmacy_dispense', (item) => `Dispensed: ${item.medicine_name || 'Medicine'}`, (item) => item.quantity || item.status || '', (item) => item.dispensed_at || item.created_at)
   appendItems(timeline, data.lab_workflow_orders, 'lab_workflow', (item) => `Lab workflow: ${item.test_name || 'Test'}`, (item) => item.status || item.specimen_type || '', 'created_at')
+  appendItems(timeline, data.gd_assistant_intakes, 'ai_health_intake', 'Patient-saved AI health intake', (item) => item.summary_text || item.routing_note || 'AI information saved by patient; not a diagnosis.', 'created_at')
+  if (actorType === 'doctor') appendItems(timeline, data.gd_staff_summaries, 'clinical_ai_draft', 'AI-assisted clinical draft', (item) => item.summary_text || 'Draft pending human review.', 'created_at')
 
   const sortedTimeline = timeline
     .filter((item) => item.id)
     .sort((a, b) => new Date(b.at) - new Date(a.at))
     .slice(0, 250)
+
+  const accessLog = await supabase.from('gd_file_access_events').insert({
+    id: makeId('access'),
+    file_id: null,
+    file_name: 'Health Passport',
+    patient_id: patientId,
+    patient_code: patientCode || null,
+    actor_id: actorId,
+    actor_type: actorType,
+    access_reason: 'Authenticated Health Passport view',
+    action_name: 'viewed_health_passport',
+    metadata: { timelineCount: sortedTimeline.length },
+    created_at: new Date().toISOString(),
+  })
+  if (accessLog.error) warnings.push(`gd_file_access_events: ${accessLog.error.message}`)
 
   await tryAudit(supabase, {
     actorId,
@@ -244,6 +263,8 @@ export default async function handler(req, res) {
     passportEvents: data.health_passport_events || [],
     clinicalNotes: data.clinical_soap_notes || [],
     triageEvents: data.clinical_triage_events || [],
+    assistantIntakes: data.gd_assistant_intakes || [],
+    staffSummaries: actorType === 'doctor' ? (data.gd_staff_summaries || []) : [],
     queueEntries: data.facility_queue_entries || [],
     referrals: data.facility_referrals || [],
     pharmacyRecords: data.pharmacy_dispense_records || [],
