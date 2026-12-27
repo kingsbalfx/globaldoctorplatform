@@ -80,6 +80,8 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
   const [carePlan, setCarePlan] = useState({ title: '', diagnosis: '', goals: '', instructions: '', redFlags: '', followUpDate: '' })
   const [note, setNote] = useState({ patientId: '', consultationId: '', subjective: '', objective: '', assessment: '', plan: '', diagnosis: '', followUp: '', status: 'draft' })
   const [activeSection, setActiveSection] = useState('overview')
+  const [aiReviewNotes, setAiReviewNotes] = useState({})
+  const [reviewingAiSummaryId, setReviewingAiSummaryId] = useState('')
 
   useEffect(() => {
     if (patientIdOverride) {
@@ -204,6 +206,35 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
       setError(err.message || 'Care plan could not be saved.')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const reviewAiSummary = async (summaryId, decision) => {
+    if (session.role !== 'doctor' || !activePatientId) return setError('A linked doctor session is required to review this AI draft.')
+    setReviewingAiSummaryId(summaryId)
+    setError('')
+    setNotice('')
+    try {
+      const response = await apiFetch('/api/health/ai-records', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...actorHeaders },
+        body: JSON.stringify({
+          patientId: activePatientId,
+          summaryId,
+          decision,
+          reviewerNote: aiReviewNotes[summaryId] || '',
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || 'AI draft review could not be saved.')
+      setNotice(decision === 'approved'
+        ? 'AI summary approved. It is now visible in the patient Health Passport.'
+        : 'AI summary reviewed and withheld from the patient-facing Health Passport.')
+      await loadPassport()
+    } catch (err) {
+      setError(err.message || 'AI draft review could not be saved.')
+    } finally {
+      setReviewingAiSummaryId('')
     }
   }
 
@@ -479,6 +510,48 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
             {session.role === 'doctor' && <form onSubmit={submitCarePlan} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50"><div className="flex items-start gap-3"><ClipboardCheck className="h-5 w-5 text-emerald-700" /><div><h2 className="font-black text-slate-900">Care plan builder</h2><p className="text-sm text-slate-500">Create follow-up instructions after a consultation.</p></div></div><input value={carePlan.title} onChange={(event) => setCarePlan((current) => ({ ...current, title: event.target.value }))} className="mt-4 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Plan title" /><input value={carePlan.diagnosis} onChange={(event) => setCarePlan((current) => ({ ...current, diagnosis: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Diagnosis / issue" /><textarea value={carePlan.goals} onChange={(event) => setCarePlan((current) => ({ ...current, goals: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Goals" /><textarea value={carePlan.instructions} onChange={(event) => setCarePlan((current) => ({ ...current, instructions: event.target.value }))} rows={3} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Instructions" /><textarea value={carePlan.redFlags} onChange={(event) => setCarePlan((current) => ({ ...current, redFlags: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Danger signs" /><input type="datetime-local" value={carePlan.followUpDate} onChange={(event) => setCarePlan((current) => ({ ...current, followUpDate: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" /><button type="submit" disabled={!activePatientId || loading} className="mt-4 w-full rounded-2xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-600 disabled:bg-slate-300">Save care plan</button></form>}
             <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50"><h2 className="font-black text-slate-900">Active care plans</h2><div className="mt-4 space-y-3">{carePlans.length === 0 && <p className="rounded-2xl bg-slate-50 p-4 text-sm text-slate-500">No care plans yet.</p>}{carePlans.map((plan) => <div key={plan.id} className="rounded-2xl bg-slate-50 p-4"><p className="font-bold text-slate-900">{plan.title || plan.plan_title || 'Care plan'}</p><p className="mt-1 text-sm text-slate-600">{plan.diagnosis || 'No diagnosis listed'}</p><p className="mt-2 text-xs font-bold uppercase text-slate-400">{plan.status}</p></div>)}</div></div>
           </div>
+
+          {session.role === 'doctor' && (
+            <section className="rounded-3xl border border-amber-200 bg-white p-5 shadow-lg shadow-slate-200/50">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-black text-slate-900">Phase 5 · AI draft review</h2>
+                  <p className="mt-1 text-sm leading-6 text-slate-500">AI-generated summaries stay private until a doctor reviews them. Approval publishes the summary to the patient Health Passport; rejection or revision keeps it hidden.</p>
+                </div>
+                <span className="rounded-full bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">{(passport?.staffSummaries || []).filter((row) => row.status === 'pending_human_review').length} awaiting review</span>
+              </div>
+              <div className="mt-4 space-y-3">
+                {(passport?.staffSummaries || []).length === 0 && <p className="rounded-2xl bg-slate-50 p-4 text-sm text-slate-500">No saved AI clinical drafts are associated with this patient.</p>}
+                {(passport?.staffSummaries || []).map((row) => (
+                  <article key={row.id} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-bold text-slate-900">{row.summary_type || 'Clinical advisory'}</p>
+                      <span className="rounded-full bg-white px-3 py-1 text-xs font-bold text-slate-600">{String(row.status || 'pending').replace(/_/g, ' ')}</span>
+                    </div>
+                    <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">{row.summary_text || 'No summary text.'}</p>
+                    <p className="mt-2 text-xs text-slate-500">Created: {shortDate(row.created_at)} · AI source summary; verify against the full clinical record.</p>
+                    {row.reviewer_note && <p className="mt-2 rounded-xl bg-white p-3 text-xs leading-5 text-slate-600">Review note: {row.reviewer_note}</p>}
+                    {row.status === 'pending_human_review' && (
+                      <div className="mt-3">
+                        <textarea
+                          value={aiReviewNotes[row.id] || ''}
+                          onChange={(event) => setAiReviewNotes((current) => ({ ...current, [row.id]: event.target.value }))}
+                          rows={2}
+                          placeholder="Clinical review note (optional)"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-brand-400"
+                        />
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          <button type="button" onClick={() => void reviewAiSummary(row.id, 'approved')} disabled={Boolean(reviewingAiSummaryId)} className="rounded-xl bg-emerald-700 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-600 disabled:opacity-40">{reviewingAiSummaryId === row.id ? 'Saving…' : 'Approve for patient'}</button>
+                          <button type="button" onClick={() => void reviewAiSummary(row.id, 'rejected')} disabled={Boolean(reviewingAiSummaryId)} className="rounded-xl border border-red-200 bg-white px-4 py-2 text-xs font-bold text-red-700 hover:bg-red-50 disabled:opacity-40">Reject / keep private</button>
+                          <button type="button" onClick={() => void reviewAiSummary(row.id, 'needs_revision')} disabled={Boolean(reviewingAiSummaryId)} className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40">Needs revision</button>
+                        </div>
+                      </div>
+                    )}
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
 
           {session.role === 'doctor' && <form onSubmit={submitNote} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50"><div className="flex items-start gap-3"><ClipboardCheck className="h-5 w-5 text-violet-700" /><div><h2 className="font-black text-slate-900">Structured care note</h2><p className="text-sm text-slate-500">SOAP foundation for doctor documentation. Final status is a workflow state, not a digital signature.</p></div></div><div className="mt-4 grid gap-3 sm:grid-cols-3">{!patientIdOverride && <input value={note.patientId} onChange={(event) => setNote((current) => ({ ...current, patientId: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Patient ID" />}{!consultationIdOverride && <input value={note.consultationId} onChange={(event) => setNote((current) => ({ ...current, consultationId: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Consultation ID" />}<select value={note.status} onChange={(event) => setNote((current) => ({ ...current, status: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none"><option>draft</option><option>final</option></select></div><div className="mt-3 grid gap-3 sm:grid-cols-2"><textarea value={note.subjective} onChange={(event) => setNote((current) => ({ ...current, subjective: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Subjective" /><textarea value={note.objective} onChange={(event) => setNote((current) => ({ ...current, objective: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Objective" /><textarea value={note.assessment} onChange={(event) => setNote((current) => ({ ...current, assessment: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Assessment" /><textarea value={note.plan} onChange={(event) => setNote((current) => ({ ...current, plan: event.target.value }))} rows={3} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Plan" /></div><div className="mt-3 grid gap-3 sm:grid-cols-2"><input value={note.diagnosis} onChange={(event) => setNote((current) => ({ ...current, diagnosis: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Diagnosis" /><input value={note.followUp} onChange={(event) => setNote((current) => ({ ...current, followUp: event.target.value }))} className="rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Follow-up" /></div><button type="submit" disabled={loading} className="mt-4 rounded-2xl bg-violet-700 px-5 py-3 text-sm font-bold text-white hover:bg-violet-600 disabled:bg-slate-300">Save care note</button></form>}
         </section>
