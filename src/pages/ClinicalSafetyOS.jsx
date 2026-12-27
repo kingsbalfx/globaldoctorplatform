@@ -70,7 +70,7 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
       ])
       const payloads = await Promise.all(results.map((response) => response.json().catch(() => ({}))))
       const failed = results.findIndex((response) => !response.ok)
-      if (failed >= 0) throw new Error(payloads[failed].error || 'Clinical records could not be loaded. Run the Phase 2 SQL migration.')
+      if (failed >= 0) throw new Error(payloads[failed].error || 'Clinical records could not be loaded. Run the clinical safety database migration.')
       setRecords({
         medicationOrders: payloads[0].medicationOrders || [],
         labResults: payloads[1].labResults || [],
@@ -211,7 +211,7 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8">
       <section className={`rounded-[2rem] bg-slate-950 ${embedded ? 'p-5' : 'p-8'} text-white shadow-2xl shadow-slate-900/20`}>
-        <p className="inline-flex rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-brand-50">Phase 2 · Clinical records</p>
+        <p className="inline-flex rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-brand-50">CLINICAL RECORD · SAFETY CONTROLS</p>
         <h1 className={`${embedded ? 'mt-2 text-2xl' : 'mt-4 text-4xl'} font-black`}>Clinical Safety</h1>
         <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">The clinical record for this patient: unsigned medication drafts, clinician-entered lab results, and visit summaries. Patients can review records; authorised doctors can add clinical entries.</p>
       </section>
@@ -233,7 +233,7 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
         </div>
       </section>
 
-      <nav aria-label="Phase 2 sections" className="mt-6 flex flex-wrap gap-2">
+      <nav aria-label="Clinical safety sections" className="mt-6 flex flex-wrap gap-2">
         {[
           ...(session.role === 'doctor' ? [
             { id: 'medication', label: 'Medication draft', count: records.medicationOrders.length },

@@ -184,7 +184,7 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
     const result = await saveAction({ module: 'task_status', taskId, status }, 'Your assigned task has been updated.')
     if (result?.carePlanSyncWarning) {
       setNotice('')
-      setError(`The Phase 4 task was updated, but the originating Phase 1 care-plan task could not be synchronised: ${result.carePlanSyncWarning}`)
+      setError(`The follow-up task was updated, but the originating originating care-plan task could not be synchronised: ${result.carePlanSyncWarning}`)
     }
   }
 
@@ -195,7 +195,7 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8">
       <section className="rounded-[2rem] bg-slate-950 p-7 text-white shadow-2xl shadow-slate-900/20">
-        <p className="inline-flex rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.2em] text-cyan-100">Phase 4 · Population Health & Governance</p>
+        <p className="inline-flex rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.2em] text-cyan-100">POPULATION HEALTH · GOVERNANCE</p>
         <h1 className="mt-3 text-3xl font-black sm:text-4xl">Population Health</h1>
         <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">Connect individual care to accountable community programmes: follow-up tasks, public-health information, facility stock visibility, aggregate measures, and patient data rights. Each role receives a different view of the same governed workflows.</p>
         <div className="mt-5 flex flex-wrap items-center gap-2 text-xs font-semibold">
@@ -207,7 +207,7 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
 
       {error && <p role="alert" className="mt-5 whitespace-pre-wrap rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</p>}
       {notice && <p className="mt-5 rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{notice}</p>}
-      {warnings.length > 0 && <p className="mt-5 rounded-2xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-800">Some Phase 4 tables are unavailable: {warnings.join(' | ')}. Run the consolidated Supabase migration before testing this workspace.</p>}
+      {warnings.length > 0 && <p className="mt-5 rounded-2xl bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-800">Some population-health data sources are unavailable: {warnings.join(' | ')}. Run the consolidated Supabase migration before testing this workspace.</p>}
 
       <HealthPhaseNavigation activePhase={4} sessionRole={session.role} />
 
@@ -451,7 +451,7 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
       {session.role === 'patient' && activeTab === 'overview' && <p className="mt-5 text-sm text-slate-500">Choose My data rights to request access, export, correction or erasure review.</p>}
 
       {!session.role && <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-600">Sign in to a patient, doctor or platform-admin account. Population Health does not accept anonymous patient identifiers.</div>}
-      <p className="mt-8 text-xs leading-5 text-slate-400">Phase 4 is connected to persistent Supabase tables through the authenticated server API. Public-health campaign delivery, automatic outbreak detection and direct record export/erasure execution are not implemented.</p>
+      <p className="mt-8 text-xs leading-5 text-slate-400">Population health operations are connected to persistent Supabase tables through the authenticated server API. Public-health campaign delivery, automatic outbreak detection and direct record export/erasure execution are not implemented.</p>
     </main>
   )
 }

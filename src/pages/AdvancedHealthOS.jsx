@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, ClipboardCheck, FileText, Loader2, RefreshCw, ShieldCheck, Stethoscope } from 'lucide-react'
 import { apiFetch } from '../lib/apiFetch'
 import HealthPhaseNavigation from '../components/HealthPhaseNavigation'
+import HealthPassportTimeline from '../components/HealthPassportTimeline'
 
 const consentItems = [
   { type: 'telehealth_consultation', label: 'Telehealth consultation consent', help: 'I agree to receive care through digital consultation where appropriate.' },
@@ -209,7 +210,7 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
       if (!response.ok) throw new Error(data.error || 'Care plan could not be saved.')
       setCarePlan({ title: '', diagnosis: '', goals: '', instructions: '', redFlags: '', followUpDate: '' })
       setNotice(data.taskWarning
-        ? `Care plan saved, but Phase 4 follow-up tasks need attention: ${data.taskWarning}`
+        ? `Care plan saved, but follow-up tasks need attention: ${data.taskWarning}`
         : `Care plan saved. ${Number(data.populationTaskCount || 0)} follow-up task(s) added to Population Health.`)
       await loadPassport()
     } catch (err) {
@@ -294,7 +295,7 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
   return (
     <main className="mx-auto max-w-7xl px-6 py-10 sm:px-8">
       <section className={`overflow-hidden rounded-[2rem] bg-slate-950 ${embedded ? 'p-5' : 'p-8'} text-white shadow-2xl shadow-slate-900/20`}>
-        <p className="inline-flex items-center rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-cyan-100">Phase 1 Advanced Health OS</p>
+        <p className="inline-flex items-center rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-cyan-100">LONGITUDINAL PATIENT RECORD</p>
         <h1 className={`${embedded ? 'mt-2 text-2xl' : 'mt-4 text-4xl'} font-black`}>Health Passport</h1>
         <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">One longitudinal record shared across patient and authorised care-team views. Consent, triage, visits, medicines, laboratory data, and follow-up are connected to the same patient record.</p>
       </section>
@@ -303,7 +304,7 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
       {notice && <p className="mt-6 rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{notice}</p>}
 
       {!embedded && <HealthPhaseNavigation activePhase={1} sessionRole={session.role} />}
-      <nav aria-label="Phase 1 sections" className="mt-5 flex flex-wrap gap-2">
+      <nav aria-label="Health Passport sections" className="mt-5 flex flex-wrap gap-2">
         {[
           { id: 'overview', label: 'Overview', detail: 'Profile, consent and triage' },
           { id: 'records', label: 'Health records', detail: 'Visits, files, medicines and labs' },
@@ -518,14 +519,13 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
         <section className="mt-8 space-y-6">
           <div className="grid gap-6 lg:grid-cols-2">
             {session.role === 'doctor' && <form onSubmit={submitCarePlan} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50"><div className="flex items-start gap-3"><ClipboardCheck className="h-5 w-5 text-emerald-700" /><div><h2 className="font-black text-slate-900">Care plan builder</h2><p className="text-sm text-slate-500">Create follow-up instructions after a consultation.</p></div></div><input value={carePlan.title} onChange={(event) => setCarePlan((current) => ({ ...current, title: event.target.value }))} className="mt-4 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Plan title" /><input value={carePlan.diagnosis} onChange={(event) => setCarePlan((current) => ({ ...current, diagnosis: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" placeholder="Diagnosis / issue" /><textarea value={carePlan.goals} onChange={(event) => setCarePlan((current) => ({ ...current, goals: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Goals" /><textarea value={carePlan.instructions} onChange={(event) => setCarePlan((current) => ({ ...current, instructions: event.target.value }))} rows={3} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Instructions" /><textarea value={carePlan.redFlags} onChange={(event) => setCarePlan((current) => ({ ...current, redFlags: event.target.value }))} rows={2} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none resize-y" placeholder="Danger signs" /><input type="datetime-local" value={carePlan.followUpDate} onChange={(event) => setCarePlan((current) => ({ ...current, followUpDate: event.target.value }))} className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none" /><button type="submit" disabled={!activePatientId || loading} className="mt-4 w-full rounded-2xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-600 disabled:bg-slate-300">Save care plan</button></form>}
-            <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg shadow-slate-200/50"><h2 className="font-black text-slate-900">Active care plans</h2><div className="mt-4 space-y-3">{carePlans.length === 0 && <p className="rounded-2xl bg-slate-50 p-4 text-sm text-slate-500">No care plans yet.</p>}{carePlans.map((plan) => <div key={plan.id} className="rounded-2xl bg-slate-50 p-4"><p className="font-bold text-slate-900">{plan.title || plan.plan_title || 'Care plan'}</p><p className="mt-1 text-sm text-slate-600">{plan.diagnosis || 'No diagnosis listed'}</p><p className="mt-2 text-xs font-bold uppercase text-slate-400">{plan.status}</p></div>)}</div></div>
-          </div>
+            <HealthPassportTimeline events={timeline} loading={loading} warnings={passport?.warnings || []} />
 
           {session.role === 'doctor' && (
             <section className="rounded-3xl border border-amber-200 bg-white p-5 shadow-lg shadow-slate-200/50">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="font-black text-slate-900">Phase 5 · AI draft review</h2>
+                  <h2 className="font-black text-slate-900">CLINICAL INTELLIGENCE · AI DRAFT REVIEW</h2>
                   <p className="mt-1 text-sm leading-6 text-slate-500">AI-generated summaries stay private until a doctor reviews them. Approval publishes the summary to the patient Health Passport; rejection or revision keeps it hidden.</p>
                 </div>
                 <span className="rounded-full bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">{(passport?.staffSummaries || []).filter((row) => row.status === 'pending_human_review').length} awaiting review</span>
