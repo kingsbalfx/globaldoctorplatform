@@ -27,10 +27,6 @@ async function readRows(supabase, table, configure = (query) => query) {
   return { data: data || [], error: error?.message || null }
 }
 
-function adminPayload(actor) {
-  return actor?.type === 'admin'
-}
-
 export default async function handler(req, res) {
   const supabase = db()
   if (!supabase) return jsonError(res, 500, 'Supabase is not configured.')
@@ -183,10 +179,8 @@ export default async function handler(req, res) {
       const programId = clean(body.programId, 160)
       const patientId = clean(body.patientId, 160)
       if (!title) return jsonError(res, 400, 'Task title is required.')
-      if (patientId) {
-        const access = await authorizePatientAccess(supabase, req, patientId, { doctorOnly: true })
-        if (!access.ok) return jsonError(res, access.status, access.error)
-      }
+      // This branch is platform-admin-only; patient-specific access is verified when doctors
+      // update their own assigned tasks, not when an admin creates the work item.
       const row = {
         id: makeId('poptask'),
         program_id: programId || null,
