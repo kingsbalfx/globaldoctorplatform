@@ -195,3 +195,39 @@ test('doctor clinical AI only drafts prescription wording for clinician review',
   assert.match(clinicalApi, /prescribingEnabled: false/)
   assert.match(clinicalApi, /the licensed doctor must independently verify/i)
 })
+
+test('patient Health AI rejects a missing signed-in patient session with a clear sign-in response', async () => {
+  const req = {
+    method: 'POST',
+    query: { module: 'health-assistant' },
+    headers: { 'x-vercel-forwarded-for': '192.0.2.77' },
+    body: {
+      message: 'What does this medicine do?',
+      portal: 'patient',
+      actorType: 'patient',
+      actorId: 'patient-123',
+      sessionProof: '',
+    },
+  }
+  const res = createResponse()
+  await handler(req, res)
+  assert.equal(res.statusCode, 401)
+  assert.match(res.payload.error, /sign in to your patient account/i)
+})
+
+test('patient-facing assistant answers simple greetings locally and explains the Health AI access requirement', () => {
+  const assistant = readFileSync(new URL('../src/components/ai/HumanoidAssistant.jsx', import.meta.url), 'utf8')
+  assert.match(assistant, /isSimpleHealthGreeting\(cleanValue\)/)
+  assert.match(assistant, /A greeting is not a clinical request/)
+  assert.match(assistant, /enable Medical Data Processing and AI Assistance/)
+  assert.match(assistant, /I could not connect to the Health AI service/)
+  assert.match(assistant, /Sign in to your patient account before asking Health AI/)
+})
+
+test('Health AI logs safe upstream diagnostics and explains authentication, quota and model failures', () => {
+  assert.match(clinicalApi, /OpenAI request rejected/)
+  assert.match(clinicalApi, /OpenAI request failed/)
+  assert.match(clinicalApi, /The OpenAI project has reached a usage or rate limit/)
+  assert.match(clinicalApi, /OPENAI_HEALTH_MODEL/)
+  assert.match(clinicalApi, /OPENAI_API_KEY is valid/)
+})
