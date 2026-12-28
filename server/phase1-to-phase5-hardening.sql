@@ -595,4 +595,23 @@ REVOKE ALL ON FUNCTION public.gd_create_consultation_summary_bundle(JSONB, JSONB
 GRANT EXECUTE ON FUNCTION public.gd_create_medication_order_bundle(JSONB, JSONB, JSONB, JSONB) TO service_role;
 GRANT EXECUTE ON FUNCTION public.gd_create_consultation_summary_bundle(JSONB, JSONB) TO service_role;
 
+
+-- Public Data API boundary: the application uses authenticated server-side
+-- APIs backed by service_role. Browser roles receive no blanket table, sequence,
+-- or function privileges in public. Any future direct-client access must be
+-- introduced with a reviewed GRANT and a narrowly scoped RLS policy.
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon, authenticated;
+
+-- Prevent PostgreSQL-owned application objects from inheriting browser grants.
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  REVOKE ALL PRIVILEGES ON TABLES FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  REVOKE ALL PRIVILEGES ON SEQUENCES FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres
+  REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+
 NOTIFY pgrst, 'reload schema';

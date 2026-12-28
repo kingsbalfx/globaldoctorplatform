@@ -98,6 +98,7 @@ test('Phase 1 care-plan tasks flow into the Phase 4 doctor follow-up queue', () 
   assert.match(populationApi, /rpc\('gd_update_population_task_status'/)
   assert.match(populationApi, /carePlanSyncWarning/)
   assert.match(populationUi, /originating care-plan task could not be synchronised/)
+  assert.doesNotMatch(populationUi, /originating originating/)
 })
 
 test('legacy Phase 3 and Phase 4 writes are not exposed as anonymous patient-ID operations', () => {
@@ -220,4 +221,13 @@ test('the consolidated migration contains Phase 4 and Phase 5 reviewer workflow 
   assert.match(combined, /gd_staff_summaries ADD COLUMN IF NOT EXISTS reviewer_note/)
   assert.match(combined, /gd_safety_reviews ADD COLUMN IF NOT EXISTS staff_summary_id/)
   assert.match(combined, /gd_review_ai_summary/)
+})
+
+
+test('Public Data API permissions remain server-only and do not inherit broad defaults', () => {
+  assert.match(hardeningSql, /REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM anon, authenticated/)
+  assert.match(hardeningSql, /REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated/)
+  assert.match(hardeningSql, /REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon, authenticated/)
+  assert.match(hardeningSql, /ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public/)
+  assert.match(hardeningSql, /REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC/)
 })

@@ -184,7 +184,7 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
     const result = await saveAction({ module: 'task_status', taskId, status }, 'Your assigned task has been updated.')
     if (result?.carePlanSyncWarning) {
       setNotice('')
-      setError(`The follow-up task was updated, but the originating originating care-plan task could not be synchronised: ${result.carePlanSyncWarning}`)
+      setError(`The follow-up task was updated, but the originating care-plan task could not be synchronised: ${result.carePlanSyncWarning}`)
     }
   }
 
