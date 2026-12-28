@@ -61,7 +61,14 @@ function contextCompleteness(context) {
   if (!Number.isFinite(context.weightKg) || context.weightKg <= 0 || context.weightKg > 350) missing.push('weight in kg')
   if (!Number.isFinite(context.egfr) || context.egfr < 0 || context.egfr > 250) missing.push('recent eGFR/renal function')
   if (!context.diagnosis) missing.push('clinical indication')
-  if (!['known', 'not_pregnant', 'pregnant', 'unknown', 'not_applicable'].includes(context.pregnancyStatus)) missing.push('pregnancy status')
+  if (!['known', 'none_known'].includes(context.allergyStatus)) missing.push('allergy history reconciliation')
+  if (context.allergyStatus === 'known' && !context.allergies.length) missing.push('known allergy details')
+  if (context.allergyStatus === 'none_known' && context.allergies.length) missing.push('consistent allergy history')
+  if (!['reconciled', 'none_current'].includes(context.medicationReconciliationStatus)) missing.push('current medication reconciliation')
+  if (context.medicationReconciliationStatus === 'reconciled' && !context.currentMedicationNames.length) missing.push('current medicine list')
+  if (context.medicationReconciliationStatus === 'none_current' && context.currentMedicationNames.length) missing.push('consistent current medicine reconciliation')
+  if (!['not_pregnant', 'pregnant', 'not_applicable'].includes(context.pregnancyStatus)) missing.push('confirmed pregnancy status')
+  if (!['lactating', 'not_lactating', 'not_applicable'].includes(context.lactationStatus)) missing.push('confirmed lactation status')
   return missing
 }
 
@@ -125,6 +132,8 @@ export async function runClinicalMedicationScreening({ body, patientId, doctorId
   if (patientError) return { ok: false, status: 500, code: 'patient_context_unavailable', error: 'Patient clinical context could not be loaded.' }
 
   const supplied = body.screeningContext || {}
+  const currentNames = listText(body.currentMedications, 30)
+  const currentProductIds = listText(body.currentMedicationProductConceptIds || body.currentMedicationDrugBankIds, 30).map((id) => id.toUpperCase())
   const ageYears = ageFromDob(patient?.date_of_birth) ?? numberOrNaN(supplied.ageYears ?? body.patientAge)
   const weightKg = numberOrNaN(supplied.weightKg ?? body.weightKg)
   const egfr = numberOrNaN(supplied.egfr ?? supplied.eGfr ?? body.egfr)
@@ -140,6 +149,9 @@ export async function runClinicalMedicationScreening({ body, patientId, doctorId
     diagnosis: clean(body.diagnosis || supplied.diagnosis, 800),
     conditions: listText(supplied.conditions || body.conditions, 30),
     allergies: listText(body.allergies, 40),
+    allergyStatus: clean(body.allergyStatus || supplied.allergyStatus, 32).toLowerCase(),
+    medicationReconciliationStatus: clean(body.medicationReconciliationStatus || supplied.medicationReconciliationStatus, 32).toLowerCase(),
+    currentMedicationNames: currentNames,
   }
   const missingContext = contextCompleteness(context)
   if (missingContext.length) {
@@ -160,8 +172,8 @@ export async function runClinicalMedicationScreening({ body, patientId, doctorId
     if (!name || (!validProductConceptId(productConceptId) && !validDrugBankId(drugBankId))) {
       return { ok: false, status: 422, code: 'drug_identifier_required', error: 'Select each proposed medicine from the licensed DrugBank directory before screening.' }
     }
-    if (!clean(item?.dose, 120) || !clean(item?.frequency, 120) || !clean(item?.route, 80)) {
-      return { ok: false, status: 422, code: 'regimen_incomplete', error: 'Dose, frequency, and route are required for the dose-range screen.' }
+    if (!clean(item?.dose, 120) || !clean(item?.frequency, 120) || !clean(item?.route, 80) || !clean(item?.duration, 80)) {
+      return { ok: false, status: 422, code: 'regimen_incomplete', error: 'Dose, frequency, route, and duration (or ongoing status) are required for the dose-range screen.' }
     }
     medications.push({
       name,
@@ -174,9 +186,7 @@ export async function runClinicalMedicationScreening({ body, patientId, doctorId
     })
   }
 
-  const currentNames = listText(body.currentMedications, 30)
-  const currentProductIds = listText(body.currentMedicationProductConceptIds || body.currentMedicationDrugBankIds, 30).map((id) => id.toUpperCase())
-  if (currentNames.length && currentProductIds.length !== currentNames.length) {
+  if (currentNames.length !== currentProductIds.length) {
     return { ok: false, status: 422, code: 'current_medication_identifiers_required', error: 'Select every current medicine in the DrugBank directory so interaction screening covers the complete active medication list.' }
   }
   for (let i = 0; i < currentProductIds.length; i += 1) {
@@ -233,6 +243,8 @@ export async function runClinicalMedicationScreening({ body, patientId, doctorId
           renalFunction: { egfr: context.egfr },
           conditions: context.conditions,
           allergies: context.allergies,
+          allergyStatus: context.allergyStatus,
+          medicationReconciliationStatus: context.medicationReconciliationStatus,
         },
         indication: context.diagnosis,
         medications,
@@ -256,6 +268,9 @@ export async function runClinicalMedicationScreening({ body, patientId, doctorId
   const inputDigest = createHash('sha256').update(JSON.stringify({
     patientId, doctorId, ageYears: context.ageYears, weightKg: context.weightKg, egfr: context.egfr,
     bsa: context.bodySurfaceAreaM2, diagnosis: context.diagnosis, medications,
+    allergies: context.allergies, allergyStatus: context.allergyStatus,
+    medicationReconciliationStatus: context.medicationReconciliationStatus,
+    conditions: context.conditions, pregnancyStatus: context.pregnancyStatus, lactationStatus: context.lactationStatus,
   })).digest('hex')
   return {
     ok: true,
@@ -269,6 +284,8 @@ export async function runClinicalMedicationScreening({ body, patientId, doctorId
       alerts,
       alertCount: alerts.length,
       highSeverityCount: alerts.filter((alert) => alert.severity === 'critical').length,
+      allergyStatus: context.allergyStatus,
+      medicationReconciliationStatus: context.medicationReconciliationStatus,
       prescribingAllowed: false,
       clinicianReviewRequired: alerts.length > 0,
     },

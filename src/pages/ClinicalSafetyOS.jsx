@@ -37,7 +37,7 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
   const [error, setError] = useState('')
   const [output, setOutput] = useState(null)
   const [records, setRecords] = useState({ medicationOrders: [], labResults: [], summaries: [] })
-  const [medicine, setMedicine] = useState({ name: '', productConceptId: '', dose: '', frequency: '', route: '', duration: '', quantity: '', instructions: '', allergies: '', current: '', diagnosis: '', ageYears: '', weightKg: '', egfr: '', bodySurfaceAreaM2: '', pregnancyStatus: 'unknown', lactationStatus: 'unknown', conditions: '', status: 'draft' })
+  const [medicine, setMedicine] = useState({ name: '', productConceptId: '', dose: '', frequency: '', route: '', duration: '', quantity: '', instructions: '', allergies: '', allergyStatus: 'unknown', medicationReconciliationStatus: 'unknown', current: '', diagnosis: '', ageYears: '', weightKg: '', egfr: '', bodySurfaceAreaM2: '', pregnancyStatus: 'unknown', lactationStatus: 'unknown', conditions: '', status: 'draft' })
   const [drugSearchResults, setDrugSearchResults] = useState([])
   const [drugSearchLoading, setDrugSearchLoading] = useState(false)
   const [currentDrugQuery, setCurrentDrugQuery] = useState('')
@@ -140,8 +140,27 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
 
   function saveMedicine(event) {
     event.preventDefault()
+    const allergyEntries = splitLines(medicine.allergies)
     if (!activePatientId || !activeDoctorId || !medicine.name.trim() || !medicine.productConceptId) {
       return setError('Select the proposed medicine from the licensed DrugBank directory before saving.')
+    }
+    if (!['known', 'none_known'].includes(medicine.allergyStatus)) {
+      return setError('Reconcile allergy history and select either known allergies or no known allergies.')
+    }
+    if (medicine.allergyStatus === 'known' && allergyEntries.length === 0) {
+      return setError('Enter the known allergies before screening.')
+    }
+    if (medicine.allergyStatus === 'none_known' && allergyEntries.length > 0) {
+      return setError('Clear the allergy list or change the allergy status to known allergies.')
+    }
+    if (!['reconciled', 'none_current'].includes(medicine.medicationReconciliationStatus)) {
+      return setError('Reconcile the current medicine list before interaction screening.')
+    }
+    if (medicine.medicationReconciliationStatus === 'reconciled' && currentMedicineSelections.length === 0) {
+      return setError('Add every current medicine, or confirm that there are no current medicines.')
+    }
+    if (medicine.medicationReconciliationStatus === 'none_current' && currentMedicineSelections.length > 0) {
+      return setError('Remove current medicines or change the reconciliation status.')
     }
     return runAction('Medication order', {
       patientId: activePatientId,
@@ -150,7 +169,9 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
       diagnosis: medicine.diagnosis,
       patientAge: medicine.ageYears,
       pregnancyStatus: medicine.pregnancyStatus,
-      allergies: splitLines(medicine.allergies),
+      allergyStatus: medicine.allergyStatus,
+      allergies: allergyEntries,
+      medicationReconciliationStatus: medicine.medicationReconciliationStatus,
       currentMedications: currentMedicineSelections.map((item) => item.name),
       currentMedicationProductConceptIds: currentMedicineSelections.map((item) => item.productConceptId),
       screeningContext: {
@@ -315,15 +336,34 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
             <label className="block text-sm font-bold text-slate-700">Dose and units<input value={medicine.dose} onChange={(event) => setMedicine((current) => ({ ...current, dose: event.target.value }))} className={fieldClass} placeholder="e.g. 500 mg" /></label>
             <label className="block text-sm font-bold text-slate-700">Route<input value={medicine.route} onChange={(event) => setMedicine((current) => ({ ...current, route: event.target.value }))} className={fieldClass} placeholder="Oral, topical, etc." /></label>
             <label className="block text-sm font-bold text-slate-700">Frequency<input value={medicine.frequency} onChange={(event) => setMedicine((current) => ({ ...current, frequency: event.target.value }))} className={fieldClass} placeholder="e.g. every 8 hours" /></label>
-            <label className="block text-sm font-bold text-slate-700">Duration<input value={medicine.duration} onChange={(event) => setMedicine((current) => ({ ...current, duration: event.target.value }))} className={fieldClass} placeholder="e.g. 5 days or ongoing" /></label>
+            <label className="block text-sm font-bold text-slate-700">Duration<input value={medicine.duration} onChange={(event) => setMedicine((current) => ({ ...current, duration: event.target.value }))} className={fieldClass} placeholder="e.g. 5 days or ongoing" /><span className="mt-1 block text-xs font-normal text-slate-500">Required for dose screening; enter “ongoing” for long-term treatment.</span></label>
             <label className="block text-sm font-bold text-slate-700">Quantity<input value={medicine.quantity} onChange={(event) => setMedicine((current) => ({ ...current, quantity: event.target.value }))} className={fieldClass} /></label>
           </div>
           <label className="mt-3 block text-sm font-bold text-slate-700">Instructions<textarea value={medicine.instructions} onChange={(event) => setMedicine((current) => ({ ...current, instructions: event.target.value }))} rows={3} className={areaClass} placeholder="Additional instructions…" /></label>
-          <label className="mt-3 block text-sm font-bold text-slate-700">Known allergies (one per line)<textarea value={medicine.allergies} onChange={(event) => setMedicine((current) => ({ ...current, allergies: event.target.value }))} rows={3} className={areaClass} placeholder="Enter each known allergy on a new line" /></label>
+          <section className="mt-3 rounded-2xl border border-slate-200 p-4">
+            <label className="block text-sm font-bold text-slate-700">Allergy history reconciliation
+              <select value={medicine.allergyStatus} onChange={(event) => setMedicine((current) => ({ ...current, allergyStatus: event.target.value, allergies: event.target.value === 'none_known' ? '' : current.allergies }))} className={fieldClass}>
+                <option value="unknown">Not yet reconciled</option>
+                <option value="none_known">No known allergies (confirmed)</option>
+                <option value="known">Known allergies</option>
+              </select>
+            </label>
+            {medicine.allergyStatus === 'known' && <label className="mt-3 block text-sm font-bold text-slate-700">Known allergies (one per line)<textarea value={medicine.allergies} onChange={(event) => setMedicine((current) => ({ ...current, allergies: event.target.value }))} rows={3} className={areaClass} placeholder="Enter each confirmed allergy on a new line" /></label>}
+            {medicine.allergyStatus === 'unknown' && <p className="mt-2 text-xs text-amber-700">Do not treat an unreconciled allergy history as “no known allergies”. Screening and draft saving stay blocked.</p>}
+          </section>
 
           <section className="mt-4 rounded-2xl border border-slate-200 p-4">
             <h3 className="text-sm font-black text-slate-900">Current medication list for interaction screening</h3>
-            <p className="mt-1 text-xs leading-5 text-slate-500">Search and add every current medicine. Free-text names alone are not enough for reliable interaction matching.</p>
+            <p className="mt-1 text-xs leading-5 text-slate-500">Choose a reconciled list or confirm none. If medicines are present, add every active product from the licensed directory.</p>
+            <label className="mt-3 block text-sm font-bold text-slate-700">Medication reconciliation status
+              <select value={medicine.medicationReconciliationStatus} onChange={(event) => setMedicine((current) => ({ ...current, medicationReconciliationStatus: event.target.value }))} className={fieldClass}>
+                <option value="unknown">Not yet reconciled</option>
+                <option value="reconciled">Current medicines reconciled (one or more)</option>
+                <option value="none_current">No current medicines (confirmed)</option>
+              </select>
+            </label>
+            {medicine.medicationReconciliationStatus === 'unknown' && <p className="mt-2 text-xs text-amber-700">An unknown or incomplete medication list cannot be screened as an empty list.</p>}
+            {medicine.medicationReconciliationStatus === 'none_current' && <p className="mt-2 text-xs text-emerald-700">No active medicines confirmed. Continue only after checking with the patient.</p>}
             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
               <input value={currentDrugQuery} onChange={(event) => setCurrentDrugQuery(event.target.value)} className={fieldClass + ' mt-0'} placeholder="Search current medicine" />
               <button type="button" onClick={() => void searchDrugProducts(currentDrugQuery, setCurrentDrugResults, setCurrentDrugSearchLoading)} disabled={currentDrugSearchLoading || currentDrugQuery.trim().length < 2} className="rounded-xl border border-slate-300 px-4 py-2 text-sm font-bold text-slate-700 disabled:opacity-40">{currentDrugSearchLoading ? 'Searching…' : 'Search'}</button>
@@ -340,8 +380,8 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
               <label className="block text-sm font-bold text-slate-700">Weight (kg)<input type="number" min="0" step="0.1" value={medicine.weightKg} onChange={(event) => setMedicine((current) => ({ ...current, weightKg: event.target.value }))} className={fieldClass} /></label>
               <label className="block text-sm font-bold text-slate-700">eGFR (mL/min/1.73m²)<input type="number" min="0" step="0.1" value={medicine.egfr} onChange={(event) => setMedicine((current) => ({ ...current, egfr: event.target.value }))} className={fieldClass} /></label>
               <label className="block text-sm font-bold text-slate-700">Body surface area (m², optional)<input type="number" min="0" step="0.01" value={medicine.bodySurfaceAreaM2} onChange={(event) => setMedicine((current) => ({ ...current, bodySurfaceAreaM2: event.target.value }))} className={fieldClass} /></label>
-              <label className="block text-sm font-bold text-slate-700">Pregnancy status<select value={medicine.pregnancyStatus} onChange={(event) => setMedicine((current) => ({ ...current, pregnancyStatus: event.target.value }))} className={fieldClass}><option value="unknown">Unknown / not established</option><option value="not_pregnant">Not pregnant</option><option value="pregnant">Pregnant</option><option value="not_applicable">Not applicable</option></select></label>
-              <label className="block text-sm font-bold text-slate-700">Lactation status<select value={medicine.lactationStatus} onChange={(event) => setMedicine((current) => ({ ...current, lactationStatus: event.target.value }))} className={fieldClass}><option value="unknown">Unknown / not established</option><option value="lactating">Lactating</option><option value="not_lactating">Not lactating</option><option value="not_applicable">Not applicable</option></select></label>
+              <label className="block text-sm font-bold text-slate-700">Pregnancy status<select value={medicine.pregnancyStatus} onChange={(event) => setMedicine((current) => ({ ...current, pregnancyStatus: event.target.value }))} className={fieldClass}><option value="unknown">Unknown / not established</option><option value="not_pregnant">Not pregnant</option><option value="pregnant">Pregnant</option><option value="not_applicable">Not applicable</option></select><span className="mt-1 block text-xs font-normal text-slate-500">Confirm a value; unknown blocks screening.</span></label>
+              <label className="block text-sm font-bold text-slate-700">Lactation status<select value={medicine.lactationStatus} onChange={(event) => setMedicine((current) => ({ ...current, lactationStatus: event.target.value }))} className={fieldClass}><option value="unknown">Unknown / not established</option><option value="lactating">Lactating</option><option value="not_lactating">Not lactating</option><option value="not_applicable">Not applicable</option></select><span className="mt-1 block text-xs font-normal text-slate-500">Confirm a value; unknown blocks screening.</span></label>
             </div>
             <label className="mt-3 block text-sm font-bold text-slate-700">Relevant medical conditions (one per line)<textarea value={medicine.conditions} onChange={(event) => setMedicine((current) => ({ ...current, conditions: event.target.value }))} rows={3} className={areaClass} placeholder="e.g. chronic kidney disease, heart failure…" /></label>
           </section>

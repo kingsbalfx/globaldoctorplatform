@@ -74,9 +74,18 @@ test('dose screening requires age, weight, eGFR and clinical indication, and fai
   assert.match(medicationSafety, /weight in kg/)
   assert.match(medicationSafety, /recent eGFR\/renal function/)
   assert.match(medicationSafety, /clinical indication/)
+  assert.match(medicationSafety, /duration \(or ongoing status\)/)
   assert.match(medicationSafety, /screeningStatus/)
   assert.match(medicationSafety, /No medication order was saved/)
   assert.match(medicationSafety, /numberOrNaN/)
+  assert.match(medicationSafety, /allergy history reconciliation/)
+  assert.match(medicationSafety, /current medication reconciliation/)
+  assert.match(medicationSafety, /allergyStatus: context\.allergyStatus/)
+  assert.match(medicationSafety, /medicationReconciliationStatus: context\.medicationReconciliationStatus/)
+  assert.match(medicationUi, /Allergy history reconciliation/)
+  assert.match(medicationUi, /Medication reconciliation status/)
+  assert.match(medicationUi, /No known allergies \(confirmed\)/)
+  assert.match(medicationUi, /No current medicines \(confirmed\)/)
 })
 
 test('a screened medication draft, safety alerts, Health Passport event and provider audit persist atomically', () => {

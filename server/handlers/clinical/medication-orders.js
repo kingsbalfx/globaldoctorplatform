@@ -206,6 +206,8 @@ async function createMedicationOrder(supabase, body, req, res) {
         providers: screening.result.providers,
         alertCount: screening.result.alertCount,
         highSeverityCount: screening.result.highSeverityCount,
+        allergyStatus: screening.result.allergyStatus,
+        medicationReconciliationStatus: screening.result.medicationReconciliationStatus,
         prescribingAllowed: false,
       },
     },
