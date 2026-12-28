@@ -67,7 +67,8 @@ function contextCompleteness(context) {
   if (!['reconciled', 'none_current'].includes(context.medicationReconciliationStatus)) missing.push('current medication reconciliation')
   if (context.medicationReconciliationStatus === 'reconciled' && !context.currentMedicationNames.length) missing.push('current medicine list')
   if (context.medicationReconciliationStatus === 'none_current' && context.currentMedicationNames.length) missing.push('consistent current medicine reconciliation')
-  if (!['known', 'not_pregnant', 'pregnant', 'unknown', 'not_applicable'].includes(context.pregnancyStatus)) missing.push('pregnancy status')
+  if (!['not_pregnant', 'pregnant', 'not_applicable'].includes(context.pregnancyStatus)) missing.push('confirmed pregnancy status')
+  if (!['lactating', 'not_lactating', 'not_applicable'].includes(context.lactationStatus)) missing.push('confirmed lactation status')
   return missing
 }
 
