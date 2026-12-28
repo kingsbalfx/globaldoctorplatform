@@ -171,8 +171,8 @@ export async function runClinicalMedicationScreening({ body, patientId, doctorId
     if (!name || (!validProductConceptId(productConceptId) && !validDrugBankId(drugBankId))) {
       return { ok: false, status: 422, code: 'drug_identifier_required', error: 'Select each proposed medicine from the licensed DrugBank directory before screening.' }
     }
-    if (!clean(item?.dose, 120) || !clean(item?.frequency, 120) || !clean(item?.route, 80)) {
-      return { ok: false, status: 422, code: 'regimen_incomplete', error: 'Dose, frequency, and route are required for the dose-range screen.' }
+    if (!clean(item?.dose, 120) || !clean(item?.frequency, 120) || !clean(item?.route, 80) || !clean(item?.duration, 80)) {
+      return { ok: false, status: 422, code: 'regimen_incomplete', error: 'Dose, frequency, route, and duration (or ongoing status) are required for the dose-range screen.' }
     }
     medications.push({
       name,
