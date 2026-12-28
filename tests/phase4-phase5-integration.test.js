@@ -221,3 +221,12 @@ test('the consolidated migration contains Phase 4 and Phase 5 reviewer workflow 
   assert.match(combined, /gd_safety_reviews ADD COLUMN IF NOT EXISTS staff_summary_id/)
   assert.match(combined, /gd_review_ai_summary/)
 })
+
+
+test('Public Data API permissions remain server-only and do not inherit broad defaults', () => {
+  assert.match(hardeningSql, /REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM anon, authenticated/)
+  assert.match(hardeningSql, /REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated/)
+  assert.match(hardeningSql, /REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon, authenticated/)
+  assert.match(hardeningSql, /ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public/)
+  assert.match(hardeningSql, /REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC/)
+})
