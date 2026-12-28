@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { clean, db, getActorSession, authorizePatientAccess, jsonError, tryAudit } from '../_healthCore.js'
 
 const DRUGBANK_BASE = 'https://api.drugbank.com/v1'
@@ -244,10 +245,10 @@ export async function runClinicalMedicationScreening({ body, patientId, doctorId
   const doseAlerts = doseRows.map((row) => normalizeAlert(row, 'Dose screening')).filter(Boolean)
   const alerts = [...ddiAlerts, ...doseAlerts]
   const checkedAt = new Date().toISOString()
-  const inputDigest = await cryptoDigest(JSON.stringify({
+  const inputDigest = createHash('sha256').update(JSON.stringify({
     patientId, doctorId, ageYears: context.ageYears, weightKg: context.weightKg, egfr: context.egfr,
     bsa: context.bodySurfaceAreaM2, diagnosis: context.diagnosis, medications,
-  }))
+  })).digest('hex')
   return {
     ok: true,
     result: {
@@ -280,11 +281,6 @@ export async function runClinicalMedicationScreening({ body, patientId, doctorId
   }
 }
 
-async function cryptoDigest(value) {
-  const bytes = new TextEncoder().encode(value)
-  const digest = await crypto.subtle.digest('SHA-256', bytes)
-  return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('')
-}
 
 export default async function handler(req, res) {
   const supabase = db()
