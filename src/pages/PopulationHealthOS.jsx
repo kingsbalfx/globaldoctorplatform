@@ -34,6 +34,7 @@ const tabsByRole = {
     ['overview', 'Overview'],
     ['my-data', 'My data rights'],
     ['campaigns', 'Health campaigns'],
+    ['preferences', 'Messaging preferences'],
   ],
   doctor: [
     ['overview', 'Overview'],
@@ -41,6 +42,7 @@ const tabsByRole = {
     ['programmes', 'Programmes'],
     ['resources', 'Resources & metrics'],
     ['campaigns', 'Health campaigns'],
+    ['preferences', 'Messaging preferences'],
   ],
   admin: [
     ['overview', 'Overview'],
@@ -85,7 +87,11 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
 
   const [program, setProgram] = useState({ name: '', targetGroup: '', description: '', region: '', status: 'planned', startsAt: '', endsAt: '' })
   const [task, setTask] = useState({ title: '', programId: '', patientId: '', assignedTo: '', assignedFacility: '', taskType: 'follow_up', priority: 'normal', dueAt: '', details: '' })
-  const [campaign, setCampaign] = useState({ title: '', message: '', languageName: 'English', targetAudience: 'general_public', channel: 'in_app', status: 'draft' })
+  const [campaign, setCampaign] = useState({ title: '', message: '', languageName: 'English', targetAudience: 'general_public', deliveryChannels: ['in_app'], status: 'draft' })
+  const [channelPreferences, setChannelPreferences] = useState({ sms: false, whatsapp: false, email: false })
+  const [preferencesLoading, setPreferencesLoading] = useState(false)
+  const [dispatchingCampaignId, setDispatchingCampaignId] = useState('')
+  const [deliveryResults, setDeliveryResults] = useState({})
   const [stock, setStock] = useState({ facilityId: '', itemName: '', unit: 'units', quantityOnHand: '0', reorderThreshold: '0', expiresAt: '' })
   const [metric, setMetric] = useState({ metricName: '', metricKey: '', metricValue: '', metricUnit: '', region: '', facilityId: '', periodStart: '', periodEnd: '' })
   const [permission, setPermission] = useState({ roleName: 'doctor', permissionKey: '', permissionScope: 'global', allowed: true, description: '' })
@@ -133,6 +139,83 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
   }
 
   useEffect(() => { void loadBoard() }, [headers])
+
+  async function loadChannelPreferences() {
+    if (!headers || !['patient', 'doctor'].includes(session.role)) return
+    setPreferencesLoading(true)
+    try {
+      const response = await apiFetch('/api/health/campaign-consent', { headers })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || 'Messaging preferences could not be loaded.')
+      setChannelPreferences({
+        sms: data.preferences?.sms === true,
+        whatsapp: data.preferences?.whatsapp === true,
+        email: data.preferences?.email === true,
+      })
+    } catch (err) {
+      setError(err.message || 'Messaging preferences could not be loaded.')
+    } finally {
+      setPreferencesLoading(false)
+    }
+  }
+
+  async function saveChannelPreference(channel, consentGiven) {
+    if (!headers) return setError('Your session has expired. Sign in again.')
+    setPreferencesLoading(true)
+    setError('')
+    setNotice('')
+    try {
+      const response = await apiFetch('/api/health/campaign-consent', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ channel, consentGiven }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || 'Messaging preference could not be saved.')
+      setChannelPreferences((current) => ({ ...current, [channel]: consentGiven }))
+      setNotice(data.message || 'Messaging preference updated.')
+    } catch (err) {
+      setError(err.message || 'Messaging preference could not be saved.')
+    } finally {
+      setPreferencesLoading(false)
+    }
+  }
+
+  async function dispatchCampaign(row) {
+    if (!headers || !row?.id) return
+    const configured = Array.isArray(row.metadata?.deliveryChannels) ? row.metadata.deliveryChannels : String(row.channel || '').split(',')
+    const channels = [...new Set(configured.filter((channel) => ['sms', 'whatsapp', 'email'].includes(channel)))]
+    if (!channels.length) {
+      setNotice('This campaign has no external delivery channels selected.')
+      return
+    }
+    setDispatchingCampaignId(row.id)
+    setError('')
+    setNotice('')
+    try {
+      const response = await apiFetch('/api/health/campaign-delivery', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ campaignId: row.id, channels }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        const missing = Array.isArray(data.missingConfiguration) ? ' Missing settings: ' + data.missingConfiguration.join(', ') : ''
+        throw new Error((data.error || 'Campaign dispatch failed.') + missing)
+      }
+      setDeliveryResults((current) => ({ ...current, [row.id]: data }))
+      setNotice(data.message || 'Campaign dispatch processed.')
+      await loadBoard()
+    } catch (err) {
+      setError(err.message || 'Campaign dispatch failed.')
+    } finally {
+      setDispatchingCampaignId('')
+    }
+  }
+
+  useEffect(() => {
+    if (['patient', 'doctor'].includes(session.role)) void loadChannelPreferences()
+  }, [headers, session.role])
 
   async function saveAction(body, successMessage) {
     if (!headers) return setError('Your session has expired. Sign in again.')
@@ -262,6 +345,27 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
         </section>
       )}
 
+      {['patient', 'doctor'].includes(session.role) && activeTab === 'preferences' && (
+        <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+          <h2 className="text-lg font-black text-slate-900">External health campaign preferences</h2>
+          <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">Choose separately whether GlobalDoc may send general health information and service updates through each channel. This does not authorize sharing your clinical record or diagnosis through marketing messages. You can withdraw consent at any time; withdrawal stops future campaign sends on that channel.</p>
+          <p className="mt-2 text-xs text-slate-500">All channels are off until you actively turn them on. Your choice is stored with a versioned consent record.</p>
+          <div className="mt-5 grid gap-3 md:grid-cols-3">
+            {[
+              { id: 'sms', label: 'SMS text messages', detail: 'Sent to the mobile number in your profile.' },
+              { id: 'whatsapp', label: 'WhatsApp messages', detail: 'Requires a working WhatsApp number and approved template.' },
+              { id: 'email', label: 'Email messages', detail: 'Sent to the email address in your profile.' },
+            ].map((channel) => (
+              <label key={channel.id} className="flex cursor-pointer gap-3 rounded-xl border border-slate-200 p-4">
+                <input type="checkbox" checked={channelPreferences[channel.id] === true} disabled={preferencesLoading} onChange={(event) => void saveChannelPreference(channel.id, event.target.checked)} className="mt-1 h-4 w-4" />
+                <span><span className="block text-sm font-bold text-slate-800">{channel.label}</span><span className="mt-1 block text-xs leading-5 text-slate-500">{channel.detail}</span><span className={channelPreferences[channel.id] ? 'mt-2 block text-xs font-bold text-emerald-700' : 'mt-2 block text-xs font-bold text-slate-500'}>{channelPreferences[channel.id] ? 'Opted in' : 'Not opted in'}</span></span>
+              </label>
+            ))}
+          </div>
+          <p className="mt-4 text-xs text-slate-500">{preferencesLoading ? 'Updating preferences…' : 'No preference is required to use the patient or doctor portal. In-app public information remains available independently.'}</p>
+        </section>
+      )}
+
       {session.role === 'patient' && activeTab === 'campaigns' && (
         <section className="mt-6 space-y-3">
           {board.campaigns.length === 0 ? <Empty>No active public-health information is published yet.</Empty> : board.campaigns.map((row) => <article key={row.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-lg font-black text-slate-900">{row.title}</h2><span className="text-xs font-bold text-brand-700">{row.language_name || 'English'}</span></div><p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-700">{row.message}</p><p className="mt-3 text-xs text-slate-400">Audience: {row.target_audience} · {row.published_at ? new Date(row.published_at).toLocaleString() : 'Published campaign'}</p></article>)}
@@ -357,19 +461,48 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
 
       {session.role === 'admin' && activeTab === 'campaigns' && (
         <section className="mt-6 grid gap-5 lg:grid-cols-2">
-          <form onSubmit={(event) => { event.preventDefault(); void saveAction({ module: 'campaign', ...campaign }, 'Campaign record saved.') }} className="rounded-2xl border border-slate-200 bg-white p-5">
-            <h2 className="text-lg font-black text-slate-900">Create campaign message</h2>
-            <p className="mt-1 text-sm text-slate-500">This publishes an in-app campaign record. SMS, WhatsApp and email delivery are not connected.</p>
+          <form onSubmit={(event) => { event.preventDefault(); void saveAction({ module: 'campaign', ...campaign }, 'Campaign configuration saved. External delivery is queued only when requested and recipients have consented.') }} className="rounded-2xl border border-slate-200 bg-white p-5">
+            <h2 className="text-lg font-black text-slate-900">Create health campaign</h2>
+            <p className="mt-1 text-sm leading-6 text-slate-500">Only send general public-health content. Do not include diagnoses, patient identifiers, medication details or other health-record information. External channels require provider credentials and recipient opt-in.</p>
             <div className="mt-4 space-y-3">
               <Field label="Title"><TextInput value={campaign.title} onChange={(value) => setCampaign((current) => ({ ...current, title: value }))} /></Field>
               <Field label="Message"><TextArea value={campaign.message} onChange={(value) => setCampaign((current) => ({ ...current, message: value }))} rows={5} /></Field>
               <Field label="Language"><TextInput value={campaign.languageName} onChange={(value) => setCampaign((current) => ({ ...current, languageName: value }))} /></Field>
-              <Field label="Target audience"><TextInput value={campaign.targetAudience} onChange={(value) => setCampaign((current) => ({ ...current, targetAudience: value }))} /></Field>
-              <Field label="Status"><select value={campaign.status} onChange={(event) => setCampaign((current) => ({ ...current, status: event.target.value }))} className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"><option value="draft">Draft</option><option value="active">Publish in-app</option></select></Field>
+              <Field label="Target audience"><select value={campaign.targetAudience} onChange={(event) => setCampaign((current) => ({ ...current, targetAudience: event.target.value }))} className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"><option value="general_public">Patients and doctors who opted in</option><option value="patients">Patients who opted in</option><option value="doctors">Doctors who opted in</option></select></Field>
+              <fieldset className="rounded-xl border border-slate-200 p-3">
+                <legend className="px-1 text-sm font-bold text-slate-700">Delivery channels</legend>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {[
+                    { id: 'in_app', label: 'In-app campaign' },
+                    { id: 'sms', label: 'SMS (Termii)' },
+                    { id: 'whatsapp', label: 'WhatsApp template (Termii)' },
+                    { id: 'email', label: 'Email (SMTP)' },
+                  ].map((channel) => (
+                    <label key={channel.id} className="flex items-center gap-2 rounded-lg bg-slate-50 p-3 text-sm font-semibold text-slate-700">
+                      <input type="checkbox" checked={campaign.deliveryChannels.includes(channel.id)} onChange={(event) => setCampaign((current) => ({ ...current, deliveryChannels: event.target.checked ? [...current.deliveryChannels, channel.id] : current.deliveryChannels.filter((value) => value !== channel.id) }))} />
+                      {channel.label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <Field label="Status"><select value={campaign.status} onChange={(event) => setCampaign((current) => ({ ...current, status: event.target.value }))} className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"><option value="draft">Save as draft</option><option value="active">Publish campaign</option></select></Field>
             </div>
-            <button type="submit" disabled={saving || !campaign.title.trim() || !campaign.message.trim()} className="mt-4 w-full rounded-xl bg-brand-700 px-4 py-3 text-sm font-bold text-white disabled:opacity-50">Save campaign</button>
+            <button type="submit" disabled={saving || !campaign.title.trim() || !campaign.message.trim() || campaign.deliveryChannels.length === 0} className="mt-4 w-full rounded-xl bg-brand-700 px-4 py-3 text-sm font-bold text-white disabled:opacity-50">Save campaign configuration</button>
           </form>
-          <div className="space-y-3">{board.campaigns.length === 0 ? <Empty>No campaign messages created yet.</Empty> : board.campaigns.map((row) => <article key={row.id} className="rounded-2xl border border-slate-200 bg-white p-4"><h3 className="font-bold text-slate-900">{row.title}</h3><p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{row.message}</p><p className="mt-2 text-xs text-slate-400">{row.status} · {row.language_name} · {row.target_audience}</p></article>)}</div>
+          <div className="space-y-3">
+            {board.campaigns.length === 0 ? <Empty>No campaign messages created yet.</Empty> : board.campaigns.map((row) => {
+              const channels = Array.isArray(row.metadata?.deliveryChannels) ? row.metadata.deliveryChannels : String(row.channel || '').split(',')
+              const hasExternal = channels.some((channel) => ['sms', 'whatsapp', 'email'].includes(channel))
+              const result = deliveryResults[row.id]
+              return <article key={row.id} className="rounded-2xl border border-slate-200 bg-white p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold text-slate-900">{row.title}</h3><span className="text-xs font-bold text-slate-500">{row.status}</span></div>
+                <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{row.message}</p>
+                <p className="mt-2 text-xs text-slate-400">{row.language_name} · {row.target_audience} · Channels: {channels.join(', ')}</p>
+                {hasExternal && <button type="button" onClick={() => void dispatchCampaign(row)} disabled={dispatchingCampaignId === row.id || row.status !== 'active'} className="mt-3 rounded-lg bg-brand-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-40">{dispatchingCampaignId === row.id ? 'Dispatching…' : 'Dispatch external channels'}</button>}
+                {result && <p className="mt-2 rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-700">Last batch: {result.sent} accepted · {result.failed} failed · {result.skipped} skipped · {result.pending} queued. “Sent” means provider acceptance, not confirmed delivery.</p>}
+              </article>
+            })}
+          </div>
         </section>
       )}
 
