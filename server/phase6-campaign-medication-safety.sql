@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS public.gd_campaign_deliveries (
 CREATE INDEX IF NOT EXISTS gd_campaign_deliveries_queue_idx
   ON public.gd_campaign_deliveries(campaign_id, channel, status, created_at);
 
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS drugbank_product_concept_id TEXT;
+ALTER TABLE public.medication_order_items ADD COLUMN IF NOT EXISTS drugbank_id TEXT;
+
 CREATE TABLE IF NOT EXISTS public.gd_medication_screening_audits (
   id TEXT PRIMARY KEY,
   order_id TEXT NOT NULL UNIQUE REFERENCES public.medication_orders(id) ON DELETE CASCADE,
