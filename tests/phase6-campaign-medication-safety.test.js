@@ -21,6 +21,8 @@ test('campaign APIs are mounted behind the server-only Express entry point', () 
 
 test('campaign preferences are actor-bound, explicit opt-in, channel-specific and withdrawable', () => {
   assert.match(campaignConsent, /getActorSession\(req\)/)
+  assert.match(campaignConsent, /actor\.type === 'doctor'.*unavailable/s)
+  assert.match(populationUi, /session\.role === 'patient' \|\| channel\.id === 'email'/)
   assert.match(campaignConsent, /typeof body\.consentGiven !== 'boolean'/)
   assert.match(campaignConsent, /actor_id', actor\.id/)
   assert.match(campaignConsent, /withdrawn_at: body\.consentGiven \? null : now/)
