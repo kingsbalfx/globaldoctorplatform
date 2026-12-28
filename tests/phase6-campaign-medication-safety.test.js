@@ -74,6 +74,7 @@ test('dose screening requires age, weight, eGFR and clinical indication, and fai
   assert.match(medicationSafety, /weight in kg/)
   assert.match(medicationSafety, /recent eGFR\/renal function/)
   assert.match(medicationSafety, /clinical indication/)
+  assert.match(medicationSafety, /duration \(or ongoing status\)/)
   assert.match(medicationSafety, /screeningStatus/)
   assert.match(medicationSafety, /No medication order was saved/)
   assert.match(medicationSafety, /numberOrNaN/)
