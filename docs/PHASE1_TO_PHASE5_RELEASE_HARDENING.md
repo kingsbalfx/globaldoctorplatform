@@ -42,6 +42,16 @@ Before the migration, confirm the existing target tables and columns match the l
 - `gd_create_medication_order_bundle`
 - `gd_create_consultation_summary_bundle`
 
+## Public Data API boundary
+
+Application data in the `public` schema is accessed through the Express API using the server-only `SUPABASE_SERVICE_ROLE_KEY`. Browser clients use Supabase Auth, but must not query application tables directly through PostgREST.
+
+The hardening SQL therefore revokes table and sequence privileges from `anon` and `authenticated` across the `public` schema, and removes public/anonymous/authenticated execution from public-schema functions. The server role retains its explicit privileges. PostgreSQL-owned future tables, sequences and functions do not inherit browser grants. The production database was verified after the change: all 82 public tables retain RLS, browser roles have zero table-level privileges, and `service_role` retains access to all 82 tables.
+
+Supabase's "RLS enabled, no policy" advisor entries are fail-closed tables, not a reason to add blanket policies. If a future feature genuinely needs direct browser access, first define the exact columns and rows it may access, then add a narrowly scoped policy and the minimum required grants. Do not grant blanket access to clinical, financial, credential, audit or support tables.
+
+The Vercel project's SSO protection is configured for Preview deployments only. Production uses GlobalDoc's own patient, doctor and administrator authentication; re-enabling Vercel SSO on the production Vercel domain would block public visitors before they reach the application login.
+
 ## What now happens across phases
 
 1. A doctor saves a Phase 1 care plan. The care plan, its Phase 1 tasks, matching Phase 4 follow-up tasks and Passport event commit in one database transaction.
