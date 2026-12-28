@@ -185,7 +185,7 @@ export async function runClinicalMedicationScreening({ body, patientId, doctorId
     })
   }
 
-  if (currentNames.length && currentProductIds.length !== currentNames.length) {
+  if (currentNames.length !== currentProductIds.length) {
     return { ok: false, status: 422, code: 'current_medication_identifiers_required', error: 'Select every current medicine in the DrugBank directory so interaction screening covers the complete active medication list.' }
   }
   for (let i = 0; i < currentProductIds.length; i += 1) {
