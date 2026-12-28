@@ -355,7 +355,7 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
               { id: 'sms', label: 'SMS text messages', detail: 'Sent to the mobile number in your profile.' },
               { id: 'whatsapp', label: 'WhatsApp messages', detail: 'Requires a working WhatsApp number and approved template.' },
               { id: 'email', label: 'Email messages', detail: 'Sent to the email address in your profile.' },
-            ].map((channel) => (
+            ].filter((channel) => session.role === 'patient' || channel.id === 'email').map((channel) => (
               <label key={channel.id} className="flex cursor-pointer gap-3 rounded-xl border border-slate-200 p-4">
                 <input type="checkbox" checked={channelPreferences[channel.id] === true} disabled={preferencesLoading} onChange={(event) => void saveChannelPreference(channel.id, event.target.checked)} className="mt-1 h-4 w-4" />
                 <span><span className="block text-sm font-bold text-slate-800">{channel.label}</span><span className="mt-1 block text-xs leading-5 text-slate-500">{channel.detail}</span><span className={channelPreferences[channel.id] ? 'mt-2 block text-xs font-bold text-emerald-700' : 'mt-2 block text-xs font-bold text-slate-500'}>{channelPreferences[channel.id] ? 'Opted in' : 'Not opted in'}</span></span>

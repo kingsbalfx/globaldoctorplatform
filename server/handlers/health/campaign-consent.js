@@ -28,6 +28,9 @@ export default async function handler(req, res) {
   const body = req.body || {}
   const channel = clean(body.channel, 24).toLowerCase()
   if (!CHANNELS.includes(channel)) return jsonError(res, 400, 'Choose SMS, WhatsApp, or email.')
+  if (actor.type === 'doctor' && ['sms', 'whatsapp'].includes(channel)) {
+    return jsonError(res, 409, 'Doctor SMS and WhatsApp preferences are unavailable until verified doctor phone numbers are supported. Email consent is available now.')
+  }
   if (typeof body.consentGiven !== 'boolean') return jsonError(res, 400, 'consentGiven must be an explicit true or false value.')
 
   const now = new Date().toISOString()
