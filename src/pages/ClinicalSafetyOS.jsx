@@ -37,7 +37,13 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
   const [error, setError] = useState('')
   const [output, setOutput] = useState(null)
   const [records, setRecords] = useState({ medicationOrders: [], labResults: [], summaries: [] })
-  const [medicine, setMedicine] = useState({ name: '', dose: '', frequency: '', route: '', duration: '', quantity: '', instructions: '', allergies: '', current: '', diagnosis: '', status: 'draft' })
+  const [medicine, setMedicine] = useState({ name: '', productConceptId: '', dose: '', frequency: '', route: '', duration: '', quantity: '', instructions: '', allergies: '', current: '', diagnosis: '', ageYears: '', weightKg: '', egfr: '', bodySurfaceAreaM2: '', pregnancyStatus: 'unknown', lactationStatus: 'unknown', conditions: '', status: 'draft' })
+  const [drugSearchResults, setDrugSearchResults] = useState([])
+  const [drugSearchLoading, setDrugSearchLoading] = useState(false)
+  const [currentDrugQuery, setCurrentDrugQuery] = useState('')
+  const [currentDrugResults, setCurrentDrugResults] = useState([])
+  const [currentDrugSearchLoading, setCurrentDrugSearchLoading] = useState(false)
+  const [currentMedicineSelections, setCurrentMedicineSelections] = useState([])
   const [lab, setLab] = useState({ testName: '', resultText: '', resultValue: '', unit: '', referenceRange: '', abnormalFlag: false, criticalFlag: false })
   const [summary, setSummary] = useState({ diagnosis: '', reasonForVisit: '', clinicalFindings: '', treatmentGiven: '', medicationSummary: '', labSummary: '', followUpPlan: '', redFlags: '', status: 'draft' })
   const [labAckNotes, setLabAckNotes] = useState({})
@@ -115,18 +121,50 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
     }
   }
 
+  async function searchDrugProducts(query, setResults, setSearchLoading) {
+    const searchTerm = String(query || '').trim()
+    if (searchTerm.length < 2) return setError('Enter at least two characters to search the licensed medicine directory.')
+    setSearchLoading(true)
+    setError('')
+    try {
+      const response = await apiFetch('/api/clinical/medication-safety?q=' + encodeURIComponent(searchTerm), { headers: actorHeaders })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(data.error || 'The licensed medicine directory is unavailable.')
+      setResults(data.products || [])
+    } catch (err) {
+      setError(err.message || 'The licensed medicine directory is unavailable.')
+    } finally {
+      setSearchLoading(false)
+    }
+  }
+
   function saveMedicine(event) {
     event.preventDefault()
-    if (!activePatientId || !activeDoctorId || !medicine.name.trim()) return setError('Patient ID, Doctor ID, and medicine name are required.')
+    if (!activePatientId || !activeDoctorId || !medicine.name.trim() || !medicine.productConceptId) {
+      return setError('Select the proposed medicine from the licensed DrugBank directory before saving.')
+    }
     return runAction('Medication order', {
       patientId: activePatientId,
       consultationId: consultationIdOverride || undefined,
       doctorId: activeDoctorId,
       diagnosis: medicine.diagnosis,
+      patientAge: medicine.ageYears,
+      pregnancyStatus: medicine.pregnancyStatus,
       allergies: splitLines(medicine.allergies),
-      currentMedications: splitLines(medicine.current),
+      currentMedications: currentMedicineSelections.map((item) => item.name),
+      currentMedicationProductConceptIds: currentMedicineSelections.map((item) => item.productConceptId),
+      screeningContext: {
+        ageYears: medicine.ageYears.trim() ? Number(medicine.ageYears) : null,
+        weightKg: medicine.weightKg.trim() ? Number(medicine.weightKg) : null,
+        egfr: medicine.egfr.trim() ? Number(medicine.egfr) : null,
+        bodySurfaceAreaM2: medicine.bodySurfaceAreaM2.trim() ? Number(medicine.bodySurfaceAreaM2) : null,
+        pregnancyStatus: medicine.pregnancyStatus,
+        lactationStatus: medicine.lactationStatus,
+        conditions: splitLines(medicine.conditions),
+      },
       items: [{
         medicineName: medicine.name,
+        drugBankProductConceptId: medicine.productConceptId,
         dose: medicine.dose,
         frequency: medicine.frequency,
         route: medicine.route,
@@ -136,6 +174,14 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
       }],
       status: medicine.status,
     })
+  }
+
+  function addCurrentMedication(product) {
+    if (!product?.productConceptId) return
+    setCurrentMedicineSelections((current) => current.some((item) => item.productConceptId === product.productConceptId)
+      ? current
+      : [...current, { name: product.name, productConceptId: product.productConceptId }])
+    setCurrentDrugQuery('')
   }
 
   function saveLab(event) {
