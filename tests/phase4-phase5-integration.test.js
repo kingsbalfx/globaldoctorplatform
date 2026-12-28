@@ -231,3 +231,11 @@ test('Public Data API permissions remain server-only and do not inherit broad de
   assert.match(hardeningSql, /ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public/)
   assert.match(hardeningSql, /REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC/)
 })
+
+
+test('check_password startup diagnostics distinguish RPC failures from a missing function', () => {
+  assert.match(server, /check_password RPC diagnostic failed/)
+  assert.match(server, /fnError\.code/)
+  assert.match(server, /fnError\.message/)
+  assert.doesNotMatch(server, /check_password function missing! Run this SQL/)
+})
