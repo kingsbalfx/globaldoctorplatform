@@ -14,6 +14,9 @@ import healthCarePlanHandler from './handlers/health/care-plan.js'
 import healthNotesHandler from './handlers/health/notes.js'
 import healthTriageHandler from './handlers/health/triage.js'
 import clinicalSafetyHandler from './handlers/clinical/medication-orders.js'
+import clinicalMedicationSafetyHandler from './handlers/clinical/medication-safety.js'
+import campaignConsentHandler from './handlers/health/campaign-consent.js'
+import campaignDeliveryHandler from './handlers/health/campaign-delivery.js'
 import populationHealthHandler from './handlers/health/population.js'
 import aiRecordsHandler from './handlers/health/ai-records.js'
 import supportTicketsHandler from './handlers/support/tickets.js'
@@ -38,7 +41,10 @@ app.all('/api/health/care-plan', healthCarePlanHandler)
 app.all('/api/health/notes', healthNotesHandler)
 app.all('/api/health/triage', healthTriageHandler)
 app.all('/api/clinical/medication-orders', clinicalSafetyHandler)
+app.all('/api/clinical/medication-safety', clinicalMedicationSafetyHandler)
 app.all('/api/health/population', populationHealthHandler)
+app.all('/api/health/campaign-consent', campaignConsentHandler)
+app.all('/api/health/campaign-delivery', campaignDeliveryHandler)
 app.all('/api/health/ai-records', aiRecordsHandler)
 app.all('/api/support/tickets', supportTicketsHandler)
 app.all('/api/clinical/notes', clinicalNotesHandler)

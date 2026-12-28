@@ -1,4 +1,5 @@
 import { clean, db, jsonError, makeId, tryAudit, authorizePatientAccess, getActorSession, getPlatformAdminFromRequest } from '../_healthCore.js'
+import { runClinicalMedicationScreening } from './medication-safety.js'
 
 function listFrom(value) {
   if (Array.isArray(value)) return value.map((item) => clean(item, 160)).filter(Boolean)
@@ -169,9 +170,49 @@ async function createMedicationOrder(supabase, body, req, res) {
   if (!access.ok) return jsonError(res, access.status, access.error)
   const doctorId = access.actor.id
   if (body.status === 'issued') return jsonError(res, 409, 'This release only saves unsigned draft orders. The verified prescription-signing workflow is not implemented.')
+
+  // A draft is not saved unless both the licensed interaction service and the
+  // configured dose-screening adapter return complete, versioned results.
+  const screening = await runClinicalMedicationScreening({ body, patientId, doctorId, supabase })
+  if (!screening.ok) return jsonError(res, screening.status, screening.error, {
+    code: screening.code,
+    missingProviders: screening.missingProviders,
+    missingContext: screening.missingContext,
+  })
+
   const now = new Date().toISOString()
   const verificationCode = makeId('rxv').toUpperCase()
-  const order = { id: makeId('medorder'), patient_id: patientId, doctor_id: doctorId, consultation_id: clean(body.consultationId, 160) || null, diagnosis: clean(body.diagnosis, 800) || null, patient_age: clean(body.patientAge, 80) || null, pregnancy_status: clean(body.pregnancyStatus, 80) || null, allergies: listFrom(body.allergies), current_medications: listFrom(body.currentMedications), status: 'draft', verification_code: verificationCode, verification_url: `/verify-medication-order?code=${encodeURIComponent(verificationCode)}`, expires_at: body.expiresAt || null, issued_at: null, metadata: body.metadata || {}, created_at: now, updated_at: now }
+  const bodyMetadata = body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata) ? body.metadata : {}
+  const order = {
+    id: makeId('medorder'),
+    patient_id: patientId,
+    doctor_id: doctorId,
+    consultation_id: clean(body.consultationId, 160) || null,
+    diagnosis: clean(body.diagnosis, 800) || null,
+    patient_age: clean(body.patientAge || body.screeningContext?.ageYears, 80) || null,
+    pregnancy_status: clean(body.pregnancyStatus || body.screeningContext?.pregnancyStatus, 80) || null,
+    allergies: listFrom(body.allergies),
+    current_medications: listFrom(body.currentMedications),
+    status: 'draft',
+    verification_code: verificationCode,
+    verification_url: '/verify-medication-order?code=' + encodeURIComponent(verificationCode),
+    expires_at: body.expiresAt || null,
+    issued_at: null,
+    metadata: {
+      ...bodyMetadata,
+      clinicalMedicationSafety: {
+        status: screening.result.status,
+        checkedAt: screening.result.checkedAt,
+        providers: screening.result.providers,
+        alertCount: screening.result.alertCount,
+        highSeverityCount: screening.result.highSeverityCount,
+        prescribingAllowed: false,
+      },
+    },
+    created_at: now,
+    updated_at: now,
+  }
+
   const mappedItems = items.map((item, sourceIndex) => ({
     sourceIndex,
     row: {
@@ -186,13 +227,30 @@ async function createMedicationOrder(supabase, body, req, res) {
       instructions: clean(item.instructions, 1000) || null,
       allow_substitution: Boolean(item.allowSubstitution),
       refill_count: Number(item.refillCount || 0),
+      drugbank_product_concept_id: clean(item.drugBankProductConceptId || item.productConceptId, 40) || null,
+      drugbank_id: clean(item.drugBankId, 40) || null,
       created_at: now,
     },
   })).filter((item) => item.row.medicine_name)
   if (!mappedItems.length) return jsonError(res, 400, 'At least one medicine name is required.')
   const cleanItems = mappedItems.map((item) => item.row)
   const itemIdBySourceIndex = new Map(mappedItems.map((item) => [item.sourceIndex, item.row.id]))
-  const checkDrafts = buildChecks(items, order.allergies, order.current_medications, order.pregnancy_status, order.patient_age)
+
+  const basicChecks = buildChecks(items, order.allergies, order.current_medications, order.pregnancy_status, order.patient_age)
+    .filter((check) => !String(check.message || '').toLowerCase().includes('no basic warning detected'))
+  const providerChecks = screening.result.alerts.map((alert) => ({
+    checkType: alert.source === 'DrugBank DDI' ? 'drug_interaction' : 'dose_range',
+    severity: alert.severity,
+    message: [alert.title, alert.message, alert.management].filter(Boolean).join(' — ').slice(0, 1800),
+  }))
+  const checkDrafts = [...basicChecks, ...providerChecks]
+  if (!checkDrafts.length) {
+    checkDrafts.push({
+      checkType: 'clinical_screening',
+      severity: 'info',
+      message: 'DrugBank interaction and dose-screening providers completed this check and returned no alerts. Clinician review remains required.',
+    })
+  }
   const checks = checkDrafts.map((check) => ({
     id: makeId('medcheck'),
     order_id: order.id,
@@ -202,6 +260,7 @@ async function createMedicationOrder(supabase, body, req, res) {
     item_id: typeof check.itemIndex === 'number' ? itemIdBySourceIndex.get(check.itemIndex) || null : null,
     created_at: now,
   }))
+
   const passportEvent = {
     id: makeId('hpe'),
     patient_id: patientId,
@@ -211,31 +270,45 @@ async function createMedicationOrder(supabase, body, req, res) {
     source_table: 'medication_orders',
     source_id: order.id,
     event_at: now,
-    metadata: { status: 'draft', safetyCheckCount: checks.length },
+    metadata: {
+      status: 'draft',
+      safetyCheckCount: checks.length,
+      clinicalScreeningStatus: screening.result.status,
+      clinicalScreeningAlertCount: screening.result.alertCount,
+    },
     created_at: now,
   }
-  const { data: bundle, error } = await supabase.rpc('gd_create_medication_order_bundle', {
+  const screeningAudit = { ...screening.audit, order_id: order.id }
+  const { data: bundle, error } = await supabase.rpc('gd_create_medication_order_bundle_with_screening', {
     p_order: order,
     p_items: cleanItems,
     p_checks: checks,
     p_passport_event: passportEvent,
+    p_screening_audit: screeningAudit,
   })
-  if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase1-to-phase5-hardening.sql in Supabase.' })
+  if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase6-campaign-medication-safety.sql in Supabase.' })
+
   const savedOrder = bundle?.medicationOrder || order
   const savedItems = bundle?.items || cleanItems
   const savedChecks = bundle?.safetyChecks || checks
   await tryAudit(supabase, {
     actorId: doctorId,
     actorType: 'doctor',
-    action: 'medication_order_created',
+    action: 'medication_order_created_after_clinical_screening',
     resourceType: 'medication_orders',
     resourceId: order.id,
-    riskLevel: savedChecks.some((check) => check.severity === 'critical') ? 'critical' : 'high',
-    metadata: { patientId, warningCount: savedChecks.length },
+    riskLevel: screening.result.highSeverityCount ? 'critical' : 'high',
+    metadata: {
+      patientId,
+      warningCount: savedChecks.length,
+      providers: screening.result.providers,
+      screeningAuditId: screeningAudit.id,
+    },
   })
   return res.status(201).json({
     medicationOrder: { ...savedOrder, items: savedItems, safetyChecks: savedChecks },
-    message: 'Medication order and all safety checks saved atomically.',
+    clinicalMedicationSafety: screening.result,
+    message: 'Unsigned medication draft and clinical screening audit saved atomically. Prescription signing remains disabled.',
   })
 }
 

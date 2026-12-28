@@ -224,6 +224,17 @@ export default async function handler(req, res) {
       const title = clean(body.title, 220)
       const message = clean(body.message, 5000)
       if (!title || !message) return jsonError(res, 400, 'Campaign title and message are required.')
+      const allowedChannels = ['in_app', 'sms', 'whatsapp', 'email']
+      const requestedChannels = Array.isArray(body.deliveryChannels)
+        ? body.deliveryChannels
+        : [body.channel || 'in_app']
+      const deliveryChannels = [...new Set(requestedChannels
+        .map((value) => clean(value, 24).toLowerCase())
+        .filter((value) => allowedChannels.includes(value)))]
+      if (!deliveryChannels.length) return jsonError(res, 400, 'Select at least one valid campaign delivery channel.')
+      const suppliedMetadata = body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+        ? body.metadata : {}
+      const scheduledAt = body.scheduledAt ? new Date(body.scheduledAt).toISOString() : null
       const row = {
         id: makeId('campaign'),
         campaign_code: makeCode('CMP'),
@@ -232,20 +243,28 @@ export default async function handler(req, res) {
         message,
         language_name: clean(body.languageName, 60) || 'English',
         target_audience: clean(body.targetAudience, 180) || 'general_public',
-        channel: clean(body.channel, 60) || 'in_app',
+        channel: deliveryChannels.join(','),
         status: body.status === 'active' ? 'active' : 'draft',
-        scheduled_at: body.scheduledAt || null,
-        published_at: body.status === 'active' ? now : null,
+        scheduled_at: scheduledAt,
+        published_at: body.status === 'active' && (!scheduledAt || new Date(scheduledAt).getTime() <= Date.now()) ? now : null,
         created_by_type: actor.type,
         created_by_id: actor.id,
-        metadata: body.metadata || {},
+        metadata: { ...suppliedMetadata, deliveryChannels },
         created_at: now,
         updated_at: now,
       }
       const { data, error } = await supabase.from(TABLES.campaigns).insert(row).select('*').maybeSingle()
       if (error) return jsonError(res, 500, error.message, { migrationRequired: 'Run server/phase4-population-health.sql in Supabase.' })
-      await tryAudit(supabase, { actorId: actor.id, actorType: actor.type, action: 'population_campaign_created', resourceType: TABLES.campaigns, resourceId: row.id, riskLevel: 'medium' })
-      return res.status(201).json({ campaign: data || row })
+      await tryAudit(supabase, {
+        actorId: actor.id,
+        actorType: actor.type,
+        action: 'population_campaign_created',
+        resourceType: TABLES.campaigns,
+        resourceId: row.id,
+        riskLevel: 'medium',
+        metadata: { deliveryChannels, audience: row.target_audience, scheduledAt },
+      })
+      return res.status(201).json({ campaign: data || row, message: 'Campaign configuration saved. External delivery requires recipient opt-in and configured provider accounts.' })
     }
 
     if (module === 'stock') {
