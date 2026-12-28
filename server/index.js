@@ -106,15 +106,14 @@ if (process.env.NODE_ENV !== 'production' || process.env.RUN_STARTUP_DIAGNOSTICS
   // Check check_password function
   const { error: fnError } = await supabase.rpc('check_password', { pass: 'test', hashed: 'test' })
   if (fnError) {
-    console.error('❌ check_password function missing! Run this SQL in Supabase SQL Editor:')
-    console.error(`
-CREATE OR REPLACE FUNCTION check_password(pass text, hashed text)
-RETURNS boolean AS $$
-BEGIN
-  RETURN hashed = crypt(pass, hashed);
-END;
-$$ LANGUAGE plpgsql IMMUTABLE STRICT;
-    `)
+    // Do not call every RPC failure a missing function: permission, schema-cache,
+    // connection and transient API errors have different remediation paths.
+    console.error('❌ check_password RPC diagnostic failed:', {
+      code: fnError.code || null,
+      message: fnError.message || 'No error message returned',
+      details: fnError.details || null,
+      hint: fnError.hint || null,
+    })
   } else {
     console.log('✅ check_password function exists')
   }
