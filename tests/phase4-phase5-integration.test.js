@@ -98,6 +98,7 @@ test('Phase 1 care-plan tasks flow into the Phase 4 doctor follow-up queue', () 
   assert.match(populationApi, /rpc\('gd_update_population_task_status'/)
   assert.match(populationApi, /carePlanSyncWarning/)
   assert.match(populationUi, /originating care-plan task could not be synchronised/)
+  assert.doesNotMatch(populationUi, /originating originating/)
 })
 
 test('legacy Phase 3 and Phase 4 writes are not exposed as anonymous patient-ID operations', () => {
