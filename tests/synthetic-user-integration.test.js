@@ -80,3 +80,68 @@ test('facility vital writes persist and arrive through consultation signaling', 
   assert.equal(signals.response.status, 200)
   assert.ok(signals.data.signals?.some((item) => item.payload?.vital?.id === save.data.vital.id), 'patient signaling view must receive the vitals update')
 })
+
+test('facility PHC triage mirrors readings into the live consultation vital stream', { skip: skipReason }, async (t) => {
+  const facilityHeaders = actorHeaders('facility', config.facilityAId, config.facilityAProof)
+  const patientHeaders = actorHeaders('patient', config.patientAId, config.patientAProof)
+  const triage = { blood_pressure: '118/76', heart_rate: '72', temperature: '37.4' }
+
+  const triageOnOtherFacility = await jsonRequest(`/api/facilities/${encodeURIComponent(config.facilityBId)}/phc/queue/phcqueue-synthetic`, {
+    method: 'PATCH', headers: facilityHeaders,
+    body: JSON.stringify({ status: 'completed', vitals: triage }),
+  })
+  assert.equal(triageOnOtherFacility.response.status, 401, 'facility A proof must not triage on facility B')
+
+  const checkIn = await jsonRequest(`/api/facilities/${encodeURIComponent(config.facilityAId)}/phc/queue`, {
+    method: 'POST', headers: facilityHeaders,
+    body: JSON.stringify({
+      patientId: config.patientAId,
+      reason: 'Synthetic PHC triage bridge check',
+      priority: 'normal',
+      consultationId: config.consultationAId,
+      vitals: triage,
+    }),
+  })
+  if (checkIn.response.status === 404) {
+    t.skip('Synthetic patient A is not registered to facility A, so the facility PHC queue cannot be exercised.')
+    return
+  }
+  assert.equal(checkIn.response.status, 201, checkIn.data.error || 'PHC queue check-in failed')
+  assert.equal(checkIn.data.entry?.consultation_id, config.consultationAId, 'check-in must persist the linked consultation id')
+  const checkInSync = checkIn.data.vitalsSync || {}
+  assert.equal(checkInSync.consultationId, config.consultationAId, checkInSync.reason || 'triage readings were not linked to the consultation')
+  assert.deepEqual([...(checkInSync.synced || [])].sort(), ['blood_pressure', 'heart_rate', 'temperature'])
+  assert.deepEqual(checkInSync.skipped || [], [], 'valid triage readings must not be skipped')
+  assert.ok(checkInSync.vitalIds?.blood_pressure, 'triage blood pressure must be stored as a consultation vital')
+
+  const patientVitals = await jsonRequest(`/api/vital-parameters?consultationId=${encodeURIComponent(config.consultationAId)}`, { headers: patientHeaders })
+  assert.equal(patientVitals.response.status, 200)
+  const sharedVital = patientVitals.data.vitals?.find((item) => item.id === checkInSync.vitalIds.blood_pressure)
+  assert.ok(sharedVital, 'patient vital view must expose the triage vital')
+  assert.equal(sharedVital.parameter_value, '118/76')
+  assert.equal(sharedVital.source, 'facility_triage')
+  assert.equal(sharedVital.facility_id, config.facilityAId)
+  assert.equal(sharedVital.metadata?.queueEntryId, checkIn.data.entry.id)
+
+  const signals = await jsonRequest(`/api/video-signal?roomId=${encodeURIComponent(config.consultationAId)}&senderId=${encodeURIComponent(config.patientAId)}&senderType=patient&since=0&type=vitals_update`, { headers: patientHeaders })
+  assert.equal(signals.response.status, 200)
+  assert.ok(signals.data.signals?.some((item) => item.payload?.vital?.id === checkInSync.vitalIds.blood_pressure), 'doctor-facing signaling must carry the triage vital')
+
+  const entryId = checkIn.data.entry.id
+  const triageUpdate = await jsonRequest(`/api/facilities/${encodeURIComponent(config.facilityAId)}/phc/queue/${encodeURIComponent(entryId)}`, {
+    method: 'PATCH', headers: facilityHeaders,
+    body: JSON.stringify({ status: 'triage', consultationId: config.consultationAId, vitals: triage }),
+  })
+  assert.equal(triageUpdate.response.status, 200, triageUpdate.data.error || 'PHC triage update failed')
+  assert.equal(triageUpdate.data.entry?.status, 'triage')
+  assert.equal(triageUpdate.data.entry?.triage_by, config.facilityAId)
+  assert.ok(triageUpdate.data.entry?.triage_completed_at, 'triage completion must be timestamped')
+  assert.deepEqual(triageUpdate.data.vitalsSync?.vitalIds, checkInSync.vitalIds, 're-saving the same triage readings must update the same vital rows')
+
+  const completion = await jsonRequest(`/api/facilities/${encodeURIComponent(config.facilityAId)}/phc/queue/${encodeURIComponent(entryId)}`, {
+    method: 'PATCH', headers: facilityHeaders,
+    body: JSON.stringify({ status: 'completed' }),
+  })
+  assert.equal(completion.response.status, 200)
+  assert.equal(completion.data.entry?.status, 'completed')
+})

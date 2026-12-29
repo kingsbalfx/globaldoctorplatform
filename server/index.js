@@ -25,7 +25,7 @@ import clinicalNotesHandler from './handlers/clinical/notes.js'
 import supportCreateHandler from './handlers/support/create.js'
 import supportIntakeHandler from './handlers/support/intake.js'
 import supportMessagesHandler from './handlers/support/messages.js'
-import { createActorSessionProof, getRequestSessionProof, verifyActorSessionProof } from './auth/actor-session-proof.js'
+import { createActorSessionProof, createConsultationProof, getRequestSessionProof, verifyActorSessionProof, verifyConsultationProof } from './auth/actor-session-proof.js'
 import { registerConsultationVitalsRoutes } from './routes/consultation-vitals.js'
 import { registerFacilityPhcRoutes } from './routes/facility-phc.js'
 import { registerVideoSignalRoutes } from './routes/video-signal.js'
@@ -167,9 +167,9 @@ const TOKEN_SUBSCRIPTION_PLANS = Object.freeze({
   monthly: Object.freeze({ plan: 'monthly', priceUSD: 50, tokensIncluded: 500, durationDays: 30 }),
   yearly: Object.freeze({ plan: 'yearly', priceUSD: 500, tokensIncluded: 6000, durationDays: 365 }),
 })
-const CONSULTATION_PROOF_TTL_MS = Math.max(60 * 60 * 1000, Number(process.env.CONSULTATION_PROOF_TTL_MS || 7 * 24 * 60 * 60 * 1000))
-const CONSULTATION_SIGNING_SECRET = String(process.env.JWT_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
-if (!CONSULTATION_SIGNING_SECRET) {
+// Actor session proofs and consultation action proofs are both signed inside
+// server/auth/actor-session-proof.js from this shared secret; warn once at boot when it is absent.
+if (!String(process.env.JWT_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()) {
   console.warn('JWT_SECRET is not configured. Secure patient/doctor session proofs cannot be issued.')
 }
 
@@ -203,37 +203,6 @@ if (process.env.NODE_ENV !== 'production' || process.env.RUN_STARTUP_DIAGNOSTICS
 
 // ---------- ID generator ----------
 const generateId = (prefix) => `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
-
-function createConsultationProof(consultationId, actorType, actorId) {
-  if (!CONSULTATION_SIGNING_SECRET || !consultationId || !actorType || !actorId) return ''
-  const payload = Buffer.from(JSON.stringify({
-    consultationId: String(consultationId),
-    actorType: String(actorType),
-    actorId: String(actorId),
-    expiresAt: Date.now() + CONSULTATION_PROOF_TTL_MS,
-  })).toString('base64url')
-  const signature = crypto.createHmac('sha256', CONSULTATION_SIGNING_SECRET).update(payload).digest('base64url')
-  return `${payload}.${signature}`
-}
-
-function verifyConsultationProof(proof, consultationId, actorType, actorId) {
-  if (!CONSULTATION_SIGNING_SECRET || !proof) return false
-  const [payload, signature] = String(proof).split('.')
-  if (!payload || !signature) return false
-  const expected = crypto.createHmac('sha256', CONSULTATION_SIGNING_SECRET).update(payload).digest('base64url')
-  const providedBuffer = Buffer.from(signature)
-  const expectedBuffer = Buffer.from(expected)
-  if (providedBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(providedBuffer, expectedBuffer)) return false
-  try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-    return parsed.expiresAt > Date.now()
-      && String(parsed.consultationId) === String(consultationId)
-      && String(parsed.actorType) === String(actorType)
-      && String(parsed.actorId) === String(actorId)
-  } catch {
-    return false
-  }
-}
 
 function generateReadablePatientId(kind = 'HRN') {
   const code = String(kind || 'HRN').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4) || 'HRN'

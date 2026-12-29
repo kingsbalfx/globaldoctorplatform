@@ -97,7 +97,6 @@ export function registerPaymentRoutes(app, deps = {}) {
       if (!payment) return res.status(404).json({ error: 'Payment not found', status: charge?.status || 'unknown' })
       if (String(payment.patient_id || '') !== actor.actorId) return res.status(404).json({ error: 'Payment not found.' })
 
-      const paymentOwnerAuthenticated = true
       charge = await queryKoraCharge(payment.reference || payment.provider_reference || reference)
       if (!charge.ok) {
         return res.status(502).json({
@@ -131,11 +130,9 @@ export function registerPaymentRoutes(app, deps = {}) {
         return res.json({
           status: 'success',
           credited: result.credited,
-          ...(paymentOwnerAuthenticated ? {
-            tokens: result.tokens,
-            emailDelivery: result.emailDelivery,
-            payment: refreshedPayment || payment,
-          } : {}),
+          tokens: result.tokens,
+          emailDelivery: result.emailDelivery,
+          payment: refreshedPayment || payment,
           message: result.reason,
         })
       }
@@ -146,11 +143,9 @@ export function registerPaymentRoutes(app, deps = {}) {
         return res.json({
           status: 'success',
           credited: result.credited,
-          ...(paymentOwnerAuthenticated ? {
-            tokens: result.tokens,
-            emailDelivery: result.emailDelivery,
-            payment: refreshedPayment || payment,
-          } : {}),
+          tokens: result.tokens,
+          emailDelivery: result.emailDelivery,
+          payment: refreshedPayment || payment,
           message: result.reason,
         })
       }
@@ -159,7 +154,7 @@ export function registerPaymentRoutes(app, deps = {}) {
       return res.json({
         status: 'success',
         credited: false,
-        ...(paymentOwnerAuthenticated ? { payment } : {}),
+        payment,
         message: 'Payment verified.',
       })
     } catch (error) {
