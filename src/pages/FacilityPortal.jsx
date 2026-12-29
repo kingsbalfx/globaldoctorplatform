@@ -538,7 +538,8 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
     return (
       <section className="mx-auto mt-16 max-w-3xl px-6 pb-20 sm:px-8">
         <TelehealthHeroArt theme="facility" className="mb-8" />
-        <HealthPhaseNavigation activePhase={3} sessionRole="facility" />
+        {/* Phase navigation is a signed-in affordance: the sign-in screen has no
+            session role, so it should not offer workspaces the facility cannot open. */}
         <div className="rounded-3xl bg-white p-10 shadow-xl shadow-slate-200/50">
           <h1 className="text-3xl font-bold text-slate-900">Facility Portal</h1>
           <p className="mt-2 text-slate-600">

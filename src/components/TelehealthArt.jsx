@@ -52,6 +52,128 @@ function getTheme(theme) {
   return themeMap[theme] || themeMap.landing
 }
 
+// Palette per clinical workspace phase. Gradient classes are written out in full
+// so Tailwind keeps them during the JIT scan.
+const heroTones = {
+  sky: { bg: 'from-slate-950 via-slate-900 to-sky-900', a: '#38bdf8', b: '#818cf8' },
+  indigo: { bg: 'from-slate-950 via-indigo-950 to-slate-900', a: '#818cf8', b: '#22d3ee' },
+  emerald: { bg: 'from-slate-950 via-emerald-950 to-teal-900', a: '#34d399', b: '#38bdf8' },
+  teal: { bg: 'from-slate-950 via-teal-950 to-sky-900', a: '#2dd4bf', b: '#60a5fa' },
+}
+
+function HeroBackdrop({ tone = 'sky' }) {
+  const t = heroTones[tone] || heroTones.sky
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 1200 400"
+      preserveAspectRatio="xMidYMid slice"
+      className="pointer-events-none absolute inset-0 h-full w-full"
+    >
+      <defs>
+        <pattern id={`gdh-grid-${tone}`} width="64" height="64" patternUnits="userSpaceOnUse">
+          <path d="M64 0H0V64" fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
+        </pattern>
+        <radialGradient id={`gdh-glow-${tone}`} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={t.a} stopOpacity="0.55" />
+          <stop offset="100%" stopColor={t.a} stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={`gdh-line-${tone}`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor={t.a} stopOpacity="0" />
+          <stop offset="45%" stopColor={t.a} stopOpacity="0.85" />
+          <stop offset="100%" stopColor={t.b} stopOpacity="0.95" />
+        </linearGradient>
+      </defs>
+      <rect width="1200" height="400" fill={`url(#gdh-grid-${tone})`} />
+      <circle cx="1010" cy="40" r="300" fill={`url(#gdh-glow-${tone})`} opacity="0.55" />
+      <circle cx="120" cy="380" r="250" fill={`url(#gdh-glow-${tone})`} opacity="0.22" />
+      <g stroke="rgba(255,255,255,0.16)" fill="none" className="float-slow">
+        <circle cx="1036" cy="104" r="112" strokeDasharray="4 12" />
+        <circle cx="1036" cy="104" r="182" strokeDasharray="2 16" opacity="0.7" />
+      </g>
+      <path
+        d="M-20 322 C160 322 220 260 330 278 C430 294 470 352 596 352 C700 352 744 252 860 234 C980 216 1060 152 1220 134"
+        fill="none"
+        stroke={`url(#gdh-line-${tone})`}
+        strokeWidth="2"
+        opacity="0.55"
+      />
+      <g fill={t.a}>
+        <circle cx="330" cy="278" r="4" opacity="0.8" />
+        <circle cx="596" cy="352" r="4" opacity="0.55" />
+        <circle cx="860" cy="234" r="5" opacity="0.8" />
+        <circle cx="1036" cy="104" r="6" opacity="0.9" />
+      </g>
+    </svg>
+  )
+}
+
+export function WorkspaceHeroArt({ eyebrow, title, body, chips = [], tone = 'sky', embedded = false, className = '' }) {
+  const t = heroTones[tone] || heroTones.sky
+  return (
+    <section
+      className={`relative isolate overflow-hidden rounded-[2rem] bg-gradient-to-br ${t.bg} text-white ring-1 ring-white/10 shadow-[0_36px_90px_-48px_rgba(2,6,23,0.9)] ${
+        embedded ? 'p-6' : 'p-8 sm:p-10'
+      } ${className}`}
+    >
+      <HeroBackdrop tone={tone} />
+      <div className="relative max-w-3xl">
+        <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3.5 py-1.5 text-[10px] font-black uppercase tracking-[0.22em] text-cyan-100 ring-1 ring-white/15">
+          {eyebrow}
+        </span>
+        <h1 className={`${embedded ? 'mt-3 text-2xl' : 'mt-5 text-[2rem] leading-[1.1] sm:text-[2.6rem]'} font-black tracking-tight`}>
+          {title}
+        </h1>
+        <p className={`${embedded ? 'mt-2 text-sm leading-6' : 'mt-4 text-sm leading-7 sm:text-[15px]'} max-w-2xl text-slate-300`}>
+          {body}
+        </p>
+        {chips.length > 0 && (
+          <div className="mt-6 flex flex-wrap items-center gap-2">
+            {chips.map((chip) => (
+              <span
+                key={chip}
+                className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-slate-200 ring-1 ring-white/10"
+              >
+                <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.a }} aria-hidden="true" />
+                {chip}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+
+function SoftBackdrop({ theme = 'patient' }) {
+  const t = getTheme(theme)
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 1200 400"
+      preserveAspectRatio="xMidYMid slice"
+      className="pointer-events-none absolute inset-0 h-full w-full opacity-70"
+    >
+      <defs>
+        <radialGradient id={`gds-glow-${theme}`} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={t.line} stopOpacity="0.35" />
+          <stop offset="100%" stopColor={t.line} stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <circle cx="180" cy="20" r="240" fill={`url(#gds-glow-${theme})`} />
+      <circle cx="1060" cy="360" r="280" fill={`url(#gds-glow-${theme})`} opacity="0.7" />
+      <path
+        d="M0 300 C180 300 240 236 360 258 C470 278 520 340 660 340 C780 340 840 230 980 208 C1090 190 1150 150 1200 140"
+        fill="none"
+        stroke={t.line}
+        strokeWidth="1.5"
+        strokeDasharray="6 10"
+        opacity="0.35"
+      />
+    </svg>
+  )
+}
+
 function NetworkIllustration({ theme = 'landing', compact = false }) {
   const t = getTheme(theme)
   return (
@@ -142,15 +264,18 @@ export function TelehealthHeroArt({ theme = 'landing', className = '' }) {
 export function PortalArtBanner({ theme = 'patient', title, body, className = '' }) {
   const t = getTheme(theme)
   return (
-    <div className={`relative overflow-hidden rounded-3xl border border-white/70 bg-gradient-to-br ${t.soft} p-5 shadow-sm ${className}`}>
-      <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
+    <div
+      className={`relative isolate overflow-hidden rounded-[2rem] border border-white/70 bg-gradient-to-br ${t.soft} p-6 shadow-[0_26px_70px_-46px_rgba(15,23,42,0.5)] sm:p-7 ${className}`}
+    >
+      <SoftBackdrop theme={theme} />
+      <div className="relative flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
         <div className="max-w-2xl">
-          <span className="inline-flex items-center gap-2 rounded-full bg-white px-3 py-1.5 text-xs font-black uppercase text-slate-700 ring-1 ring-slate-200">
-            <Sparkles className="h-4 w-4" aria-hidden="true" />
+          <span className="inline-flex items-center gap-2 rounded-full bg-white/90 px-3 py-1.5 text-[10px] font-black uppercase tracking-[0.18em] text-slate-600 ring-1 ring-slate-200/80">
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
             Care experience
           </span>
-          <h2 className="mt-3 text-2xl font-bold tracking-normal text-slate-950">{title || t.title}</h2>
-          <p className="mt-2 text-sm leading-6 text-slate-700">{body || t.body}</p>
+          <h2 className="mt-3 text-2xl font-bold tracking-tight text-slate-950 sm:text-[1.7rem]">{title || t.title}</h2>
+          <p className="mt-2 max-w-xl text-sm leading-6 text-slate-600">{body || t.body}</p>
         </div>
         <div className="h-36 min-w-[230px] md:w-80">
           <NetworkIllustration theme={theme} compact />
@@ -167,8 +292,9 @@ export function LandingAdArt() {
     { icon: HeartPulse, title: 'Patient-friendly care', body: 'Clear dashboards, live prompts, and downloadable documents for every patient.' },
   ]
   return (
-    <section className="mt-14 overflow-hidden rounded-3xl bg-slate-950 p-6 text-white shadow-2xl ring-1 ring-slate-800 sm:p-8">
-      <div className="grid gap-8 lg:grid-cols-[0.9fr_1.1fr] lg:items-center">
+    <section className="relative isolate mt-14 overflow-hidden rounded-[2rem] bg-gradient-to-br from-slate-950 via-slate-900 to-sky-900 p-6 text-white ring-1 ring-white/10 shadow-[0_36px_90px_-48px_rgba(2,6,23,0.9)] sm:p-8">
+      <HeroBackdrop tone="sky" />
+      <div className="relative grid gap-8 lg:grid-cols-[0.9fr_1.1fr] lg:items-center">
         <div>
           <p className="text-sm font-black uppercase tracking-normal text-sky-200">GlobalDoc telehealth program</p>
           <h2 className="mt-3 text-3xl font-bold tracking-normal text-white">Elegant digital care for patients, doctors, and facilities.</h2>

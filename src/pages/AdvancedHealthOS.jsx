@@ -3,6 +3,7 @@ import { AlertTriangle, ClipboardCheck, FileText, Loader2, RefreshCw, ShieldChec
 import { apiFetch } from '../lib/apiFetch'
 import HealthPhaseNavigation from '../components/HealthPhaseNavigation'
 import HealthPassportTimeline from '../components/HealthPassportTimeline'
+import { WorkspaceHeroArt } from '../components/TelehealthArt'
 
 const consentItems = [
   { type: 'telehealth_consultation', label: 'Telehealth consultation consent', help: 'I agree to receive care through digital consultation where appropriate.' },
@@ -294,11 +295,14 @@ function AdvancedHealthOS({ sessionOverride = null, patientIdOverride = '', cons
 
   return (
     <main className="mx-auto max-w-7xl px-6 py-10 sm:px-8">
-      <section className={`overflow-hidden rounded-[2rem] bg-slate-950 ${embedded ? 'p-5' : 'p-8'} text-white shadow-2xl shadow-slate-900/20`}>
-        <p className="inline-flex items-center rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-cyan-100">LONGITUDINAL PATIENT RECORD</p>
-        <h1 className={`${embedded ? 'mt-2 text-2xl' : 'mt-4 text-4xl'} font-black`}>Health Passport</h1>
-        <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">One longitudinal record shared across patient and authorised care-team views. Consent, triage, visits, medicines, laboratory data, and follow-up are connected to the same patient record.</p>
-      </section>
+      <WorkspaceHeroArt
+        tone="sky"
+        embedded={embedded}
+        eyebrow="Longitudinal patient record"
+        title="Health Passport"
+        body="One longitudinal record shared across patient and authorised care-team views. Consent, triage, visits, medicines, laboratory data, and follow-up are connected to the same patient record."
+        chips={['Consent-first access', 'One patient identity', 'Audited record views']}
+      />
 
       {error && <p className="mt-6 rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</p>}
       {notice && <p className="mt-6 rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{notice}</p>}

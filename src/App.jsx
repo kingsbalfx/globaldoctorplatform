@@ -285,10 +285,12 @@ function App() {
   return (
     <ErrorProvider>
       <div className="min-h-screen text-slate-900">
-        <nav className="mx-auto mt-4 flex max-w-7xl flex-wrap items-center justify-between gap-4 rounded-3xl border border-white/80 bg-white/90 px-6 py-4 shadow-sm backdrop-blur sm:px-8">
+        <nav className="sticky top-4 z-40 mx-auto mt-4 flex max-w-7xl flex-wrap items-center justify-between gap-4 rounded-[1.6rem] border border-white/70 bg-white/80 px-5 py-3.5 shadow-[0_22px_50px_-34px_rgba(15,23,42,0.55)] backdrop-blur-xl sm:px-7">
           <div className="flex items-center gap-3">
-            <img src="/logo.png" alt="GlobalDoc Connect logo" className="h-10 w-10 rounded-full shadow-sm object-cover" />
-            <span className="text-lg font-bold text-brand-700">GlobalDoc Connect</span>
+            <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-500 via-brand-600 to-emerald-500 p-[1.5px] shadow-[0_10px_24px_-12px_rgba(18,70,156,0.7)]">
+              <img src="/logo.png" alt="GlobalDoc Connect logo" className="h-full w-full rounded-[0.9rem] object-cover" />
+            </span>
+            <span className="gradient-text text-lg font-black tracking-tight">GlobalDoc Connect</span>
           </div>
           <div className="flex flex-wrap items-center gap-4 text-sm text-slate-600">
             {authAdmin && <><button onClick={() => navigate('platform-admin')} className={`font-semibold ${currentView === 'platform-admin' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Platform Admin</button><button onClick={() => navigate('population-health')} className={`font-semibold ${currentView === 'population-health' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Population Health</button><button onClick={() => navigate('platform-admin-support')} className={`font-semibold ${currentView === 'platform-admin-support' ? 'text-brand-700' : 'text-slate-600 hover:text-brand-700'}`}>Patient Support</button></>}

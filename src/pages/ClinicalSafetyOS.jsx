@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../lib/apiFetch'
 import HealthPhaseNavigation from '../components/HealthPhaseNavigation'
+import { WorkspaceHeroArt } from '../components/TelehealthArt'
 
 function loadSession() {
   if (typeof window === 'undefined') return { role: '', user: null }
@@ -277,11 +278,14 @@ function ClinicalSafetyOS({ sessionOverride = null, patientIdOverride = '', cons
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8">
-      <section className={`rounded-[2rem] bg-slate-950 ${embedded ? 'p-5' : 'p-8'} text-white shadow-2xl shadow-slate-900/20`}>
-        <p className="inline-flex rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.22em] text-brand-50">CLINICAL RECORD · SAFETY CONTROLS</p>
-        <h1 className={`${embedded ? 'mt-2 text-2xl' : 'mt-4 text-4xl'} font-black`}>Clinical Safety</h1>
-        <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">The clinical record for this patient: unsigned medication drafts, clinician-entered lab results, and visit summaries. Patients can review records; authorised doctors can add clinical entries.</p>
-      </section>
+      <WorkspaceHeroArt
+        tone="indigo"
+        embedded={embedded}
+        eyebrow="Clinical record · Safety controls"
+        title="Clinical Safety"
+        body="The clinical record for this patient: unsigned medication drafts, clinician-entered lab results, and visit summaries. Patients can review records; authorised doctors can add clinical entries."
+        chips={['Unsigned medication drafts', 'Clinician-entered labs', 'Visit summaries']}
+      />
 
       {error && <p className="mt-6 whitespace-pre-wrap rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</p>}
       {message && <p className="mt-6 rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{message}</p>}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { apiFetch } from '../lib/apiFetch'
 import HealthPhaseNavigation from '../components/HealthPhaseNavigation'
+import { WorkspaceHeroArt } from '../components/TelehealthArt'
 
 function loadSession(adminSession) {
   if (adminSession?.credentials?.email && adminSession?.credentials?.password) {
@@ -277,16 +278,13 @@ export default function PopulationHealthOS({ adminSession = null, sessionOverrid
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-8">
-      <section className="rounded-[2rem] bg-slate-950 p-7 text-white shadow-2xl shadow-slate-900/20">
-        <p className="inline-flex rounded-full bg-white/10 px-4 py-2 text-xs font-black uppercase tracking-[0.2em] text-cyan-100">POPULATION HEALTH · GOVERNANCE</p>
-        <h1 className="mt-3 text-3xl font-black sm:text-4xl">Population Health</h1>
-        <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-300">Connect individual care to accountable community programmes: follow-up tasks, public-health information, facility stock visibility, aggregate measures, and patient data rights. Each role receives a different view of the same governed workflows.</p>
-        <div className="mt-5 flex flex-wrap items-center gap-2 text-xs font-semibold">
-          <span className="rounded-full bg-white/10 px-3 py-2">Access: {roleLabel}</span>
-          <span className="rounded-full bg-white/10 px-3 py-2">Shared patient identity</span>
-          <span className="rounded-full bg-white/10 px-3 py-2">Server-authorised records</span>
-        </div>
-      </section>
+      <WorkspaceHeroArt
+        tone="emerald"
+        eyebrow="Population health · Governance"
+        title="Population Health"
+        body="Connect individual care to accountable community programmes: follow-up tasks, public-health information, facility stock visibility, aggregate measures, and patient data rights. Each role receives a different view of the same governed workflows."
+        chips={[`Access: ${roleLabel}`, 'Shared patient identity', 'Server-authorised records']}
+      />
 
       {error && <p role="alert" className="mt-5 whitespace-pre-wrap rounded-2xl bg-red-50 px-4 py-3 text-sm font-bold text-red-700">{error}</p>}
       {notice && <p className="mt-5 rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">{notice}</p>}
