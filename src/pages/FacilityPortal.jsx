@@ -691,7 +691,7 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
           >
             Prescriptions
           </button>
-          {facility?.type === 'phc' && <button
+          {canConsult && <button
             type="button"
             onClick={() => setActiveTab('phc')}
             className={`rounded-2xl px-4 py-3 text-sm font-semibold transition ${
@@ -1109,7 +1109,7 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
           </div>
         )}
 
-        {activeTab === 'phc' && facility?.type === 'phc' && (
+        {activeTab === 'phc' && canConsult && (
           <FacilityPhcWorkspace
             facility={facility}
             sessionProof={facility?.session_proof || ''}

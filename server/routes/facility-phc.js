@@ -2,9 +2,29 @@ import { actorSessionFromRequest } from '../auth/actor-session-proof.js'
 
 const QUEUE_STATUSES = new Set(['waiting', 'triage', 'in_consultation', 'completed', 'cancelled'])
 const LAB_STATUSES = new Set(['requested', 'collected', 'processing', 'resulted', 'reviewed', 'cancelled'])
+const ACTIVE_CONSULTATION_STATUSES = new Set(['active', 'in_progress'])
+// Triage fields shared with the live consultation vital stream (see gd_save_consultation_vital).
+const CONSULTATION_VITALS = [
+  ['blood_pressure', 'mmHg'],
+  ['heart_rate', 'bpm'],
+  ['temperature', '°C'],
+  ['oxygen_level', '%'],
+  ['respiratory_rate', 'breaths/min'],
+  ['glucose', 'mg/dL'],
+  ['weight', 'kg'],
+  ['notes', ''],
+]
+const NUMERIC_VITAL_PATTERN = /^[0-9]+(\.[0-9]{1,2})?$/
+const BLOOD_PRESSURE_PATTERN = /^[0-9]{2,3}\/[0-9]{2,3}$/
 
 function text(value, max = 500) {
   return String(value ?? '').trim().slice(0, max)
+}
+
+function triageVitalIsStorable(name, value) {
+  if (name === 'notes') return value.length <= 2000
+  if (name === 'blood_pressure') return BLOOD_PRESSURE_PATTERN.test(value)
+  return NUMERIC_VITAL_PATTERN.test(value) && value.length <= 80
 }
 
 function normalizeTriage(value) {
@@ -57,6 +77,79 @@ function sendQueryError(res, label, error) {
   return res.status(503).json({ error: `${label} could not be completed.` })
 }
 
+function entryMetadata(entry) {
+  return entry && typeof entry.metadata === 'object' && !Array.isArray(entry.metadata) ? entry.metadata : {}
+}
+
+async function resolveTriageConsultation(supabase, facilityId, entry, consultationId) {
+  const targetId = text(consultationId, 180) || text(entry?.consultation_id, 180) || text(entryMetadata(entry).consultation_id, 180)
+  if (!targetId) return { consultation: null, reason: 'No consultation is linked to this triage entry.' }
+  const { data, error } = await supabase.from('consultations_ng')
+    .select('id,patient_id,doctor_id,facility_id,status').eq('id', targetId).maybeSingle()
+  if (error) return { consultation: null, error, reason: 'Consultation lookup failed.' }
+  if (!data) return { consultation: null, reason: 'The linked consultation was not found.' }
+  if (String(data.patient_id || '') !== String(entry?.patient_id || '')) {
+    return { consultation: null, reason: 'The linked consultation belongs to another patient.' }
+  }
+  if (String(data.facility_id || '') !== facilityId) {
+    return { consultation: null, reason: 'The linked consultation is assigned to another facility.' }
+  }
+  if (!data.doctor_id) return { consultation: null, reason: 'The linked consultation has no assigned doctor.' }
+  if (!ACTIVE_CONSULTATION_STATUSES.has(String(data.status || '').toLowerCase())) {
+    return { consultation: null, reason: 'The linked consultation is not active.' }
+  }
+  return { consultation: data, reason: null }
+}
+
+// Facility triage readings are mirrored into the consultation vital stream so the assigned
+// doctor receives them live (gd_save_consultation_vital also emits a vitals_update signal).
+async function syncTriageVitalsToConsultation({ supabase, facilityId, entry, triage, consultationId }) {
+  const resolved = await resolveTriageConsultation(supabase, facilityId, entry, consultationId)
+  if (!resolved.consultation) {
+    return { consultationId: null, synced: [], skipped: [], reason: resolved.reason, error: resolved.error || null }
+  }
+  const consultation = resolved.consultation
+  const previousIds = entryMetadata(entry).vital_ids
+  const vitalIds = previousIds && typeof previousIds === 'object' && !Array.isArray(previousIds) ? { ...previousIds } : {}
+  const synced = []
+  const skipped = []
+  const now = new Date().toISOString()
+  for (const [name, unit] of CONSULTATION_VITALS) {
+    const value = text(triage?.[name], name === 'notes' ? 2000 : 80)
+    if (!value) continue
+    if (!triageVitalIsStorable(name, value)) {
+      skipped.push({ parameter: name, reason: 'The recorded value is not a valid consultation vital reading.' })
+      continue
+    }
+    const { data, error } = await supabase.rpc('gd_save_consultation_vital', {
+      p_consultation_id: consultation.id,
+      p_patient_id: consultation.patient_id,
+      p_doctor_id: consultation.doctor_id,
+      p_facility_id: consultation.facility_id,
+      p_vital_id: vitalIds[name] ? String(vitalIds[name]) : null,
+      p_idempotency_key: null,
+      p_request_id: null,
+      p_parameter_name: name,
+      p_parameter_value: value,
+      p_unit: unit || null,
+      p_source: 'facility_triage',
+      p_confidence: null,
+      p_metadata: { queueEntryId: entry.id, facilityId, triage: true },
+      p_measured_at: now,
+      p_actor_type: 'facility',
+      p_actor_id: facilityId,
+    })
+    if (error || !data?.vital?.id) {
+      delete vitalIds[name]
+      skipped.push({ parameter: name, reason: error?.message || 'The vital reading could not be stored in the consultation.' })
+      continue
+    }
+    vitalIds[name] = data.vital.id
+    synced.push(name)
+  }
+  return { consultationId: consultation.id, synced, skipped, vitalIds, reason: null, error: null }
+}
+
 export function registerFacilityPhcRoutes(app, { supabase, generateId }) {
   const base = '/api/facilities/:facilityId/phc'
 
@@ -105,17 +198,33 @@ export function registerFacilityPhcRoutes(app, { supabase, generateId }) {
       if (!patientResult.patient) return res.status(404).json({ error: 'Patient is not registered to this facility.' })
       const now = new Date().toISOString()
       const triage = normalizeTriage(req.body?.vitals)
+      const consultationId = text(req.body?.consultationId, 180)
       const row = {
         id: generateId('phcqueue'), facility_id: facilityId, patient_id: patientResult.patient.id,
         patient_code: patientResult.patient.id, queue_type: 'triage',
         priority: ['normal', 'urgent', 'emergency'].includes(text(req.body?.priority, 20)) ? text(req.body.priority, 20) : 'normal',
         reason: text(req.body?.reason, 1000) || null, vitals: triage,
-        status: 'waiting', checked_in_at: now, metadata: { source: 'facility_phc_portal' },
+        status: 'waiting', checked_in_at: now, consultation_id: consultationId || null,
+        metadata: { source: 'facility_phc_portal' },
         created_at: now, updated_at: now,
       }
-      const { data, error } = await supabase.from('facility_queue_entries').insert(row).select('*').single()
+      const { data: entry, error } = await supabase.from('facility_queue_entries').insert(row).select('*').single()
       if (error) return sendQueryError(res, 'PHC queue check-in', error)
-      return res.status(201).json({ entry: data })
+      let record = entry
+      let vitalsSync = null
+      if (Object.keys(triage).length) {
+        vitalsSync = await syncTriageVitalsToConsultation({
+          supabase, facilityId, entry: record, triage, consultationId,
+        })
+        if (vitalsSync.consultationId) {
+          const metadata = { ...entryMetadata(record), vital_ids: vitalsSync.vitalIds }
+          const { data: refreshed, error: metadataError } = await supabase.from('facility_queue_entries')
+            .update({ metadata, consultation_id: vitalsSync.consultationId, updated_at: new Date().toISOString() })
+            .eq('id', record.id).eq('facility_id', facilityId).select('*').maybeSingle()
+          if (!metadataError && refreshed) record = refreshed
+        }
+      }
+      return res.status(201).json({ entry: record, vitalsSync })
     } catch (error) {
       console.error('PHC queue check-in failed:', error.message)
       return res.status(500).json({ error: 'Patient could not be checked in.' })
@@ -140,11 +249,25 @@ export function registerFacilityPhcRoutes(app, { supabase, generateId }) {
         updates.triage_by = facilityId
       }
       if (req.body?.reason !== undefined) updates.reason = text(req.body.reason, 1000) || null
-      const { data, error } = await supabase.from('facility_queue_entries').update(updates)
+      const { data: updated, error } = await supabase.from('facility_queue_entries').update(updates)
         .eq('id', req.params.entryId).eq('facility_id', facilityId).select('*').maybeSingle()
       if (error) return sendQueryError(res, 'PHC triage update', error)
-      if (!data) return res.status(404).json({ error: 'Queue entry not found for this facility.' })
-      return res.json({ entry: data })
+      if (!updated) return res.status(404).json({ error: 'Queue entry not found for this facility.' })
+      let record = updated
+      let vitalsSync = null
+      if (updates.vitals && Object.keys(updates.vitals).length) {
+        vitalsSync = await syncTriageVitalsToConsultation({
+          supabase, facilityId, entry: record, triage: updates.vitals, consultationId: req.body?.consultationId,
+        })
+        if (vitalsSync.consultationId) {
+          const metadata = { ...entryMetadata(record), vital_ids: vitalsSync.vitalIds }
+          const { data: refreshed, error: metadataError } = await supabase.from('facility_queue_entries')
+            .update({ metadata, consultation_id: vitalsSync.consultationId, updated_at: new Date().toISOString() })
+            .eq('id', record.id).eq('facility_id', facilityId).select('*').maybeSingle()
+          if (!metadataError && refreshed) record = refreshed
+        }
+      }
+      return res.json({ entry: record, vitalsSync })
     } catch (error) {
       console.error('PHC triage update failed:', error.message)
       return res.status(500).json({ error: 'Queue entry could not be updated.' })

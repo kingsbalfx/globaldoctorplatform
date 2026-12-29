@@ -27,6 +27,16 @@ function patientLabel(patient) {
   return `${patient.name || patient.id} · ${patient.id}`
 }
 
+function vitalsSyncMessage(sync, fallback) {
+  if (!sync) return fallback
+  if (!sync.consultationId) return sync.reason ? `${fallback} ${sync.reason}` : fallback
+  const parts = [fallback]
+  if (sync.synced?.length) parts.push(`${sync.synced.length} reading(s) shared live with consultation ${sync.consultationId}.`)
+  if (sync.skipped?.length) parts.push(`${sync.skipped.map((item) => item.parameter).join(', ')} stayed facility-only.`)
+  if (!sync.synced?.length && !sync.skipped?.length) parts.push('No consultation readings were sent.')
+  return parts.join(' ')
+}
+
 function FacilityPhcWorkspace({ facility, sessionProof, consultationId = '', doctorId = '' }) {
   const [data, setData] = useState(EMPTY)
   const [facilities, setFacilities] = useState([])
@@ -117,8 +127,8 @@ function FacilityPhcWorkspace({ facility, sessionProof, consultationId = '', doc
       })
       const result = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(result.error || 'Triage update failed.')
-      setMessage(success)
-      setMessageType('success')
+      setMessage(vitalsSyncMessage(result.vitalsSync, success))
+      setMessageType(result.vitalsSync?.skipped?.length ? 'warning' : 'success')
       setTriageEntryId('')
       setTriageVitals({})
       await load()
@@ -163,7 +173,7 @@ function FacilityPhcWorkspace({ facility, sessionProof, consultationId = '', doc
         <button type="button" onClick={() => void load()} disabled={loading} className="rounded-full bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-200 disabled:opacity-50">{loading ? 'Refreshing…' : 'Refresh workflows'}</button>
       </div>
 
-      {message && <p role="status" className={`mt-4 rounded-xl px-4 py-3 text-sm ${messageType === 'error' ? 'bg-red-50 text-red-800' : 'bg-emerald-50 text-emerald-800'}`}>{message}</p>}
+      {message && <p role="status" className={`mt-4 rounded-xl px-4 py-3 text-sm ${messageType === 'error' ? 'bg-red-50 text-red-800' : messageType === 'warning' ? 'bg-amber-50 text-amber-900' : 'bg-emerald-50 text-emerald-800'}`}>{message}</p>}
 
       <div className="mt-5 grid gap-3 sm:grid-cols-4">
         {[
@@ -179,7 +189,7 @@ function FacilityPhcWorkspace({ facility, sessionProof, consultationId = '', doc
       </div>
 
       {activeTab === 'queue' && <div className="mt-5 grid gap-6 lg:grid-cols-[0.9fr_1.1fr]">
-        <form onSubmit={(event) => { event.preventDefault(); void submit('/queue', { patientId: selectedPatientId, reason: queueReason, priority: queuePriority }, 'Patient checked into the facility queue.') }} className="rounded-2xl border border-slate-200 p-4">
+        <form onSubmit={(event) => { event.preventDefault(); void submit('/queue', { patientId: selectedPatientId, reason: queueReason, priority: queuePriority, consultationId }, 'Patient checked into the facility queue.') }} className="rounded-2xl border border-slate-200 p-4">
           <h3 className="font-bold text-slate-900">Check in for triage</h3>
           <label className="mt-3 block text-xs font-semibold text-slate-600">Facility patient<select className={`${fieldClass()} mt-1`} value={selectedPatientId} onChange={(event) => setSelectedPatientId(event.target.value)} required><option value="">Select patient</option>{data.patients.map((patient) => <option key={patient.id} value={patient.id}>{patientLabel(patient)}</option>)}</select></label>
           <label className="mt-3 block text-xs font-semibold text-slate-600">Reason for visit<input className={`${fieldClass()} mt-1`} value={queueReason} onChange={(event) => setQueueReason(event.target.value)} maxLength={1000} placeholder="Symptoms or visit purpose" /></label>
@@ -195,8 +205,9 @@ function FacilityPhcWorkspace({ facility, sessionProof, consultationId = '', doc
               <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-bold text-slate-900">{patient?.name || entry.patient_id}</p><p className="mt-1 text-xs text-slate-500">{entry.reason || 'No visit reason'} · {new Date(entry.checked_in_at).toLocaleTimeString()}</p></div><span className="rounded-full bg-cyan-50 px-3 py-1 text-xs font-bold uppercase text-cyan-800">{entry.status}</span></div>
               <p className="mt-2 text-xs text-slate-600">{entry.priority} priority{entry.vitals && Object.keys(entry.vitals).length ? ` · ${Object.keys(entry.vitals).length} triage readings` : ''}</p>
               <div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => { setTriageEntryId(entry.id); setTriageVitals(entry.vitals || {}) }} className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700">Record triage</button><select aria-label="Queue status" className="rounded-lg border border-slate-200 px-3 py-2 text-xs" value={entry.status} onChange={(event) => void updateQueue(entry.id, { status: event.target.value }, 'Queue status updated.')}><option value="waiting">Waiting</option><option value="triage">Triage</option><option value="in_consultation">In consultation</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></div>
-              {triageEntryId === entry.id && <form onSubmit={(event) => { event.preventDefault(); void updateQueue(entry.id, { status: 'triage', vitals: triageVitals }, 'Triage readings saved.') }} className="mt-4 grid gap-2 sm:grid-cols-2">
-                {VITAL_FIELDS.map(([key, label, placeholder]) => <label key={key} className="text-xs font-semibold text-slate-600">{label}<input className={`${fieldClass()} mt-1`} value={triageVitals[key] || ''} onChange={(event) => setTriageVitals((current) => ({ ...current, [key]: event.target.value }))} placeholder={placeholder} maxLength={key === 'notes' ? 2000 : 32} /></label>)}
+              {triageEntryId === entry.id && <form onSubmit={(event) => { event.preventDefault(); void updateQueue(entry.id, { status: 'triage', vitals: triageVitals, consultationId }, 'Triage readings saved.') }} className="mt-4 grid gap-2 sm:grid-cols-2">
+                {VITAL_FIELDS.map(([key, label, placeholder]) => <label key={key} className="text-xs font-semibold text-slate-600">{label}<input className={`${fieldClass()} mt-1`} value={triageVitals[key] || ''} onChange={(event) => setTriageVitals((current) => ({ ...current, [key]: event.target.value }))} placeholder={placeholder} inputMode={key === 'blood_pressure' || key === 'notes' ? 'text' : 'decimal'} maxLength={key === 'notes' ? 2000 : 32} /></label>)}
+                <p className="text-xs text-slate-500 sm:col-span-2">{consultationId ? 'Numeric triage readings are shared live with the open consultation. Blood pressure uses systolic/diastolic format, e.g. 120/80.' : 'Open a consultation with this patient to share triage readings with the doctor in real time.'}</p>
                 <button disabled={saving} className="rounded-xl bg-cyan-700 px-4 py-2.5 text-sm font-bold text-white sm:col-span-2">Save facility triage</button>
               </form>}
             </article>

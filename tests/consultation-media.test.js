@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { readServerSource } from './serverSource.js'
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const media = read('../src/components/VideoChatPanel.jsx')
 const chat = read('../src/components/ChatPanel.jsx')
 const patient = read('../src/pages/PatientDashboard.jsx')
-const server = read('../server/index.js')
+const server = readServerSource()
 const migration = read('../server/consultation-chat-audio.sql')
 const rateLimitMigration = read('../server/platform-rate-limit.sql')
 const apiBase = read('../src/lib/apiBase.js')

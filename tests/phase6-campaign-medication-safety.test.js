@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { readServerSource } from './serverSource.js'
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 const populationApi = read('../server/handlers/health/population.js')
@@ -11,7 +12,7 @@ const medicationApi = read('../server/handlers/clinical/medication-orders.js')
 const medicationSafety = read('../server/handlers/clinical/medication-safety.js')
 const medicationUi = read('../src/pages/ClinicalSafetyOS.jsx')
 const populationUi = read('../src/pages/PopulationHealthOS.jsx')
-const server = read('../server/index.js')
+const server = readServerSource()
 
 test('campaign APIs are mounted behind the server-only Express entry point', () => {
   assert.ok(server.includes("app.all('/api/health/campaign-consent', campaignConsentHandler)"))

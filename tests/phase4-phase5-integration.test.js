@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { readServerSource } from './serverSource.js'
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
-const server = read('../server/index.js')
+const server = readServerSource()
 const app = read('../src/App.jsx')
 const patientPortal = read('../src/pages/PatientDashboard.jsx')
 const doctorPortal = read('../src/pages/AdminDashboard.jsx')

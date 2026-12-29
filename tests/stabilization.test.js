@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { getFairConsultationTokens } from '../src/lib/consultationPricing.js'
+import { readServerSource } from './serverSource.js'
 
-const server = readFileSync(new URL('../server/index.js', import.meta.url), 'utf8')
+const server = readServerSource()
 const schema = readFileSync(new URL('../SUPABASE_FULL_REPAIR_SCHEMA.sql', import.meta.url), 'utf8')
 const calendar = readFileSync(new URL('../src/components/CalendarScheduler.jsx', import.meta.url), 'utf8')
 const adminDashboard = readFileSync(new URL('../src/pages/AdminDashboard.jsx', import.meta.url), 'utf8')
@@ -60,7 +61,7 @@ test('video signaling requires Supabase persistence', () => {
 
 test('Kora payment initialization does not return fake checkout success without configuration', () => {
   assert.match(server, /Kora payment is not configured/)
-  assert.match(server, /Kora subscription payment is not configured/)
+  assert.match(server, /Subscription checkout is unavailable because Kora is not configured/)
   assert.doesNotMatch(server, /Payment initialized \(mock - no KORA key\)/)
   assert.doesNotMatch(server, /Subscription payment initialized \(mock - no KORA key\)/)
   assert.doesNotMatch(server, /Payment request queued\. Add KORA_SECRET_KEY/)
@@ -228,8 +229,8 @@ test('Kora token purchases are inferred from older payment references', () => {
   assert.match(server, /reference\.startsWith\('kora-token-'\)/)
   assert.match(server, /getPaymentPurpose\(payment\) === 'token_purchase'/)
   assert.match(server, /getPaymentPurpose\(annotatedPayment\) === 'token_purchase'/)
-  assert.match(server, /skipTransaction: true/)
-  assert.match(server, /String\(claim\.error\.code \|\| ''\) === '23505'/)
+  assert.match(server, /supabase\.rpc\('gd_credit_verified_token_payment'/)
+  assert.match(server, /p_payment_type: 'token_purchase'/)
   assert.match(schema, /CREATE UNIQUE INDEX IF NOT EXISTS uq_token_transactions_patient_reference/)
 })
 
