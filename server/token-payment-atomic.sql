@@ -22,12 +22,18 @@ CREATE TABLE IF NOT EXISTS public.gd_admin_token_credit_receipts (
 );
 
 ALTER TABLE public.subscriptions
+  ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS amount_usd NUMERIC(12,2),
+  ADD COLUMN IF NOT EXISTS price NUMERIC(12,2),
   ADD COLUMN IF NOT EXISTS tokens_included INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS payment_id TEXT;
 
 UPDATE public.subscriptions
-   SET tokens_included = CASE
+   SET started_at = COALESCE(started_at, created_at, now()),
+       amount_usd = COALESCE(amount_usd, price, 0),
+       price = COALESCE(price, amount_usd, 0),
+       tokens_included = CASE
          WHEN plan = 'monthly' AND tokens_included = 0 THEN 500
          WHEN plan = 'yearly' AND tokens_included = 0 THEN 6000
          ELSE tokens_included
@@ -40,7 +46,15 @@ UPDATE public.subscriptions
            ELSE INTERVAL '0 days'
          END
        )
- WHERE plan IN ('monthly', 'yearly');
+ WHERE TRUE;
+
+ALTER TABLE public.subscriptions
+  ALTER COLUMN started_at SET DEFAULT now(),
+  ALTER COLUMN started_at SET NOT NULL,
+  ALTER COLUMN amount_usd SET DEFAULT 0,
+  ALTER COLUMN amount_usd SET NOT NULL,
+  ALTER COLUMN price SET DEFAULT 0,
+  ALTER COLUMN price SET NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_subscriptions_patient_active_expiry
   ON public.subscriptions(patient_id, status, expires_at);
@@ -369,16 +383,17 @@ BEGIN
     IF v_subscription_id IS NULL THEN
       v_subscription_id := 'sub-' || p_payment_id;
       INSERT INTO public.subscriptions(
-        id, patient_id, plan, amount_usd, status, started_at, created_at,
+        id, patient_id, plan, amount_usd, price, status, started_at, created_at,
         tokens_included, expires_at, payment_id
       ) VALUES (
-        v_subscription_id, p_patient_id, p_plan, p_amount_usd, 'active', v_now, v_now,
+        v_subscription_id, p_patient_id, p_plan, p_amount_usd, p_amount_usd, 'active', v_now, v_now,
         p_tokens, v_expires_at, p_payment_id
       );
     ELSE
       UPDATE public.subscriptions
          SET plan = p_plan,
              amount_usd = p_amount_usd,
+             price = p_amount_usd,
              tokens_included = COALESCE(tokens_included, 0) + p_tokens,
              expires_at = v_expires_at,
              payment_id = p_payment_id
