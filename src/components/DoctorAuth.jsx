@@ -63,6 +63,7 @@ function DoctorAuth({ onAuth }) {
     email: '',
     password: '',
     name: '',
+    phone: '',
     specialty: '',
     location: '',
     licenseNumber: '',
@@ -192,6 +193,7 @@ function DoctorAuth({ onAuth }) {
         const { data: updateData, error: updateError } = await supabase.auth.updateUser({
           data: {
             full_name: formData.name,
+            phone: formData.phone,
             specialty: formData.specialty,
             location: formData.location,
             license_number: formData.licenseNumber,
@@ -209,6 +211,7 @@ function DoctorAuth({ onAuth }) {
         const doctor = await createBackendDoctorSession({
           email: user?.email || formData.email,
           name: formData.name,
+          phone: formData.phone,
           specialty: formData.specialty,
           location: formData.location,
           licenseNumber: formData.licenseNumber,
@@ -243,6 +246,7 @@ function DoctorAuth({ onAuth }) {
             email: formData.email,
             password: formData.password,
             name: formData.name,
+            phone: formData.phone,
             specialty: formData.specialty,
             location: formData.location,
             licenseNumber: formData.licenseNumber,
@@ -494,6 +498,18 @@ function DoctorAuth({ onAuth }) {
                       <option key={c} value={c}>{c}</option>
                     ))}
                   </select>
+                </div>
+                <div className={registrationStep === 'profile' ? '' : 'hidden'}>
+                  <label className="block text-sm font-medium text-slate-700">Phone number for campaign messages</label>
+                  <input
+                    type="tel"
+                    autoComplete="tel"
+                    value={formData.phone}
+                    onChange={(event) => handleChange('phone', event.target.value)}
+                    className="mt-2 w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 outline-none transition focus:border-brand-500"
+                    placeholder="+234 800 000 0000"
+                  />
+                  <p className="mt-1 text-xs text-slate-500">Optional. SMS and WhatsApp are sent only after you enable that channel in campaign preferences.</p>
                 </div>
                 <div className={registrationStep === 'profile' ? '' : 'hidden'}>
                   <label className="block text-sm font-medium text-slate-700">Sex</label>

@@ -10,7 +10,7 @@ function StatCard({ label, value }) {
   )
 }
 
-function PatientRecordReview({ initialPatientId = '', autoLoad = false }) {
+function PatientRecordReview({ initialPatientId = '', autoLoad = false, doctorId = '', sessionProof = '' }) {
   const [patientId, setPatientId] = useState(initialPatientId)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -25,7 +25,9 @@ function PatientRecordReview({ initialPatientId = '', autoLoad = false }) {
     setError('')
     setRecord(null)
     try {
-      const response = await apiFetch(`/api/patients/${encodeURIComponent(nextPatientId.trim())}/record`)
+      const response = await apiFetch(`/api/patients/${encodeURIComponent(nextPatientId.trim())}/record`, {
+        headers: { 'x-actor-type': 'doctor', 'x-actor-id': doctorId, 'x-session-proof': sessionProof },
+      })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Failed to load patient record')
       setRecord(data)
@@ -45,7 +47,9 @@ function PatientRecordReview({ initialPatientId = '', autoLoad = false }) {
   }, [initialPatientId, autoLoad])
 
   const downloadFile = async (file) => {
-    const response = await apiFetch(`/api/patients/files/${encodeURIComponent(file.id)}/download?patientId=${encodeURIComponent(patient.id)}`)
+    const response = await apiFetch(`/api/patients/files/${encodeURIComponent(file.id)}/download?patientId=${encodeURIComponent(patient.id)}`, {
+      headers: { 'x-actor-type': 'doctor', 'x-actor-id': doctorId, 'x-session-proof': sessionProof },
+    })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(data.error || 'Download failed')
     const blob = new Blob([Uint8Array.from(atob(data.contentBase64), (c) => c.charCodeAt(0))], { type: data.mimeType })

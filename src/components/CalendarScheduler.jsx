@@ -121,7 +121,7 @@ function CalendarScheduler({ patient, doctor, subscriptionType, onAppointmentSch
 
       const response = await apiFetch(`/api/appointments`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-actor-type': 'patient', 'x-actor-id': patient.id, 'x-session-proof': patient.session_proof || '' },
         body: JSON.stringify(appointmentData),
       })
 

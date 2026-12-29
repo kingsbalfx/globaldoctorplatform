@@ -11,8 +11,9 @@ This code does **not** make a medication order a prescription. Orders remain uns
 Apply **server/phase6-campaign-medication-safety.sql** to Supabase once. It creates:
 - **gd_campaign_channel_consents**
 - **gd_campaign_deliveries**
+- **gd_campaign_suppressions**
 - **gd_medication_screening_audits**
-- Restricted transaction functions to claim a delivery and persist a screened medication draft atomically.
+- Doctor phone fields, attempt caps, retry timing, provider receipt state and restricted claim/screening transaction functions.
 
 RLS is enabled, table privileges are revoked from **PUBLIC**, **anon** and **authenticated**, and only the server **service_role** can access these objects. Do not add broad browser policies or expose the service-role key.
 
@@ -22,6 +23,9 @@ Routes:
 - **GET /api/health/campaign-consent** — read the signed-in patient's or doctor's own preferences.
 - **POST /api/health/campaign-consent** — body { "channel": "sms|whatsapp|email", "consentGiven": true|false }. This requires an explicit boolean and changes only the signed-in actor's preference.
 - **POST /api/health/campaign-delivery** — platform-admin only; body { "campaignId": "...", "channels": ["sms","whatsapp","email"] }.
+- **GET /api/health/campaign-delivery-worker** — scheduler-only; Vercel runs this every five minutes with `CRON_SECRET` to dispatch due rows and retry transient failures, capped at five attempts with exponential backoff.
+- **POST /api/health/campaign-delivery-receipt** — provider webhook; accepts a provider message id/status and requires `x-termii-webhook-secret` or `x-webhook-secret` matching `TERMII_WEBHOOK_SECRET`.
+- **POST /api/health/campaign-opt-out** — provider inbound keyword webhook; requires the same secret and handles STOP, UNSUBSCRIBE, CANCEL, END, QUIT, START and UNSTOP. START removes the suppression hash but does not silently grant campaign consent again.
 
 Campaigns must be active and not scheduled in the future. Each recipient is included only when they have affirmatively opted in to the selected channel; consent is checked again immediately before delivery. Each campaign/actor/channel has a unique idempotency key. Only a small batch is dispatched per request; invoke dispatch again while queued records remain.
 
@@ -29,11 +33,11 @@ Provider requirements:
 - SMS uses Termii **POST /api/sms/send** and a sender ID.
 - WhatsApp uses Termii template send and requires a configured device ID plus an approved WhatsApp template.
 - Email uses the existing SMTP/Nodemailer configuration (**SMTP_HOST**, **SMTP_USER**, **SMTP_PASS**, **SMTP_FROM**).
-- Doctors currently have no phone field in the database; their SMS/WhatsApp rows are skipped until a phone-number profile and its validation/consent workflow are deliberately added. Patient phone numbers are normalized to Nigeria's **+234** numbering plan.
+- Doctors can add or update a profile phone number in the Doctor Portal. Both patient and doctor SMS/WhatsApp delivery still requires explicit per-channel consent. Campaign destination suppression hashes are checked before every send. Phone numbers are normalized to Nigeria's **+234** numbering plan for Termii delivery.
 
 Required server-only environment values are listed in **.env.example**. Add them in Vercel Project Settings → Environment Variables for the desired environments. Never place secrets in **VITE_** variables, source code, client bundles or chat.
 
-A delivery status of **sent** means the messaging/email provider accepted the request. It does not mean the recipient handset or mailbox confirmed delivery. Delivery-receipt webhooks, suppression lists, retry governance and unsubscribe keyword handling are separate operational requirements; failed records are not automatically retried by this initial release.
+A delivery status of **sent** means the provider accepted the request. It does not mean the recipient handset or mailbox confirmed delivery; only a valid receipt webhook changes the row to **delivered**. Provider callbacks and retry behavior must be configured and verified with the live Termii account before production use.
 
 Campaign message content must be general public-health material. Do not insert diagnoses, patient identifiers, prescriptions, lab results or other sensitive clinical information into external campaign content.
 

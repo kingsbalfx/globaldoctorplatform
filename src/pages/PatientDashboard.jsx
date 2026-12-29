@@ -125,7 +125,9 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
 
   const refreshPatientTokens = useCallback(async (patientId) => {
     if (!patientId) return null
-    const response = await apiFetch(`/api/patients/${encodeURIComponent(patientId)}/tokens`)
+    const response = await apiFetch(`/api/patients/${encodeURIComponent(patientId)}/tokens`, {
+      headers: { 'x-session-proof': patient?.session_proof || '' },
+    })
     const data = await readApiJson(response)
     if (!response.ok) throw new Error(data.error || 'Unable to refresh token balance')
     const nextBalance = Number(data.tokens ?? data.balance ?? 0) || 0
@@ -141,7 +143,7 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
       return nextPatient
     })
     return nextBalance
-  }, [])
+  }, [patient?.session_proof])
 
   useEffect(() => {
     if (patient && currentStep === 'dashboard') {
@@ -232,9 +234,15 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
     setLoading(true)
     try {
       const [appointmentsRes, filesRes, notificationsRes] = await Promise.all([
-        apiFetch(`/api/appointments?patientId=${encodeURIComponent(patient.id)}`),
-        apiFetch(`/api/patients/files?patientId=${encodeURIComponent(patient.id)}`),
-        apiFetch(`/api/notifications?userId=${encodeURIComponent(patient.id)}&userType=patient`),
+        apiFetch(`/api/appointments?patientId=${encodeURIComponent(patient.id)}`, {
+          headers: { 'x-actor-type': 'patient', 'x-actor-id': patient.id, 'x-session-proof': patient.session_proof || '' },
+        }),
+        apiFetch(`/api/patients/files?patientId=${encodeURIComponent(patient.id)}`, {
+          headers: { 'x-actor-type': 'patient', 'x-actor-id': patient.id, 'x-session-proof': patient.session_proof || '' },
+        }),
+        apiFetch(`/api/notifications?userId=${encodeURIComponent(patient.id)}&userType=patient`, {
+          headers: { 'x-actor-type': 'patient', 'x-actor-id': patient.id, 'x-session-proof': patient.session_proof || '' },
+        }),
         refreshPatientTokens(patient.id).catch(() => null),
       ])
 
@@ -286,7 +294,9 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
   const handleInstantConsultation = async (doctor, subType) => {
     const price = getFairConsultationTokens(doctor, subType)
     try {
-      const balanceResponse = await apiFetch(`/api/patients/${encodeURIComponent(patient.id)}/tokens`)
+      const balanceResponse = await apiFetch(`/api/patients/${encodeURIComponent(patient.id)}/tokens`, {
+        headers: { 'x-session-proof': patient.session_proof || '' },
+      })
       const balanceData = await balanceResponse.json().catch(() => ({}))
       if (!balanceResponse.ok) throw new Error(balanceData.error || 'Unable to confirm token balance')
       if (Number(balanceData.tokens || 0) < price) {
@@ -307,7 +317,9 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
       const data = await readApiJson(response)
       if (!response.ok) throw new Error(data.error || 'Failed to start consultation')
 
-      const updatedBalanceResponse = await apiFetch(`/api/patients/${encodeURIComponent(patient.id)}/tokens`)
+      const updatedBalanceResponse = await apiFetch(`/api/patients/${encodeURIComponent(patient.id)}/tokens`, {
+        headers: { 'x-session-proof': patient.session_proof || '' },
+      })
       const updatedBalanceData = await updatedBalanceResponse.json().catch(() => ({}))
 
       const consultation = data.consultation || {}
@@ -544,6 +556,7 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
             patientId={patient.id}
             doctorId={activeConsultation?.doctorId || activeConsultation?.doctor_id || selectedDoctor?.id || ''}
             userType="patient"
+            sessionProof={patient.session_proof || ''}
             compact
           />
         </div>
@@ -556,6 +569,7 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
             patientId={patient.id}
             doctorId={activeConsultation?.doctorId || activeConsultation?.doctor_id || selectedDoctor?.id || ''}
             userType="patient"
+            sessionProof={patient.session_proof || ''}
           />
 
           <div className="grid gap-8 lg:grid-cols-2">
@@ -612,7 +626,7 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
 
       {activeTab === 'appointments' && (
         <div className="grid gap-8 lg:grid-cols-[1fr_0.9fr]">
-          <AppointmentScheduler patientId={patient.id} onScheduled={handleAppointmentCreated} />
+          <AppointmentScheduler patientId={patient.id} sessionProof={patient.session_proof || ''} onScheduled={handleAppointmentCreated} />
           <div className="space-y-6">
             <div className="rounded-3xl bg-white p-6 shadow-lg shadow-slate-200/40">
               <h2 className="text-xl font-semibold text-slate-900 mb-4">Your Appointments</h2>
@@ -660,12 +674,13 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
         <PopulationHealthOS sessionOverride={{ role: 'patient', user: patient }} />
       )}
 
-      {activeTab === 'files' && <PatientFileManager patientId={patient.id} />}
+      {activeTab === 'files' && <PatientFileManager patient={patient} />}
 
       {activeTab === 'prescriptions' && (
         <PrescriptionManager
           patientId={patient.id}
           patientName={patient.name}
+          sessionProof={patient.session_proof || ''}
         />
       )}
 
@@ -673,6 +688,7 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
         <LabRequestManager
           patientId={patient.id}
           patientName={patient.name}
+          sessionProof={patient.session_proof || ''}
         />
       )}
 
@@ -691,6 +707,7 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
           consultationId={activeConsultationId}
           userId={patient.id}
           userType="patient"
+          sessionProof={patient.session_proof || ''}
           recipientId={appointments.find((appt) => appt.id === selectedConsultationId)?.doctorId || appointments.find((appt) => appt.id === selectedConsultationId)?.doctor_id || selectedDoctor?.id || ''}
           recipientType="doctor"
           patientId={patient.id}
@@ -698,16 +715,22 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
         />
       )}
 
-      {activeTab === 'video' && (
-        <div className="space-y-6">
+      {activeConsultationId && (
+        <div className={activeTab === 'video' ? 'space-y-6' : 'hidden'} aria-hidden={activeTab !== 'video'}>
           <VideoChatPanel
             consultationId={activeConsultationId}
             userId={patient.id}
             userType="patient"
             patientId={patient.id}
             doctorId={activeConsultation?.doctorId || activeConsultation?.doctor_id || selectedDoctor?.id || ''}
+            sessionProof={patient.session_proof || ''}
             onEndCall={handlePatientEndCall}
           />
+        </div>
+      )}
+
+      {activeTab === 'video' && (
+        <div className="space-y-6">
           {liveConsultationActive ? (
             <>
               <LiveDocumentAlerts
@@ -715,12 +738,16 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
                 patientId={patient.id}
                 patientName={patient.name}
                 doctor={selectedDoctor}
+                actorType="patient"
+                actorId={patient.id}
+                sessionProof={patient.session_proof || ''}
               />
               <VitalParametersMonitor
                 consultationId={activeConsultationId}
                 patientId={patient.id}
                 doctorId={activeConsultation?.doctorId || activeConsultation?.doctor_id || selectedDoctor?.id || ''}
                 userType="patient"
+                sessionProof={patient.session_proof || ''}
                 compact
               />
               <div className="rounded-3xl bg-white p-5 shadow-lg shadow-slate-200/40">
@@ -731,6 +758,7 @@ function PatientDashboard({ logoutSignal = 0, onLoggedOut, onSessionChange }) {
                     consultationId={activeConsultationId}
                     userId={patient.id}
                     userType="patient"
+                    sessionProof={patient.session_proof || ''}
                     recipientId={activeConsultation?.doctorId || activeConsultation?.doctor_id || selectedDoctor?.id || ''}
                     recipientType="doctor"
                     patientId={patient.id}

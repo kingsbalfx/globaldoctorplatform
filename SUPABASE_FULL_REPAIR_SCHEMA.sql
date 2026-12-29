@@ -4,6 +4,16 @@
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
+CREATE TABLE IF NOT EXISTS public.gd_schema_migrations (
+  migration_id TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  source_sha256 TEXT,
+  applied_by TEXT NOT NULL DEFAULT current_user
+);
+ALTER TABLE public.gd_schema_migrations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL PRIVILEGES ON TABLE public.gd_schema_migrations FROM PUBLIC, anon, authenticated;
+GRANT ALL PRIVILEGES ON TABLE public.gd_schema_migrations TO service_role;
+
 CREATE OR REPLACE FUNCTION public.check_password(pass text, hashed text)
 RETURNS boolean AS $$
 BEGIN
@@ -100,6 +110,7 @@ CREATE TABLE IF NOT EXISTS public.doctors_auth (
   email text UNIQUE NOT NULL,
   password text DEFAULT '',
   name text NOT NULL,
+  phone text,
   specialty text DEFAULT 'General Practitioner',
   location text DEFAULT 'Nigeria',
   license_number text,
@@ -118,6 +129,7 @@ CREATE TABLE IF NOT EXISTS public.doctors (
   id text PRIMARY KEY,
   email text UNIQUE,
   name text NOT NULL,
+  phone text,
   specialty text DEFAULT 'General Practitioner',
   location text DEFAULT 'Nigeria',
   languages text[] DEFAULT ARRAY['English'],
@@ -284,6 +296,10 @@ CREATE TABLE IF NOT EXISTS public.chat_messages (
   recipient_type text,
   message_type text DEFAULT 'text',
   message_content text,
+  attachment_path text,
+  attachment_mime_type text,
+  attachment_size_bytes integer,
+  duration_seconds integer,
   message text,
   is_read boolean DEFAULT false,
   created_at timestamptz DEFAULT now()
@@ -794,6 +810,7 @@ WHERE portal_pin IS NOT NULL
   AND COALESCE(registered_via, '') = 'facility';
 
 ALTER TABLE public.doctors ADD COLUMN IF NOT EXISTS fee numeric(12,2) DEFAULT 20;
+ALTER TABLE public.doctors ADD COLUMN IF NOT EXISTS phone text;
 ALTER TABLE public.doctors ADD COLUMN IF NOT EXISTS email text;
 ALTER TABLE public.doctors ADD COLUMN IF NOT EXISTS signature_data_url text;
 ALTER TABLE public.doctors ADD COLUMN IF NOT EXISTS passport_data_url text;
@@ -879,6 +896,7 @@ INSERT INTO public.doctors (
   license_verified = true;
 
 ALTER TABLE public.doctors_auth ADD COLUMN IF NOT EXISTS password text DEFAULT '';
+ALTER TABLE public.doctors_auth ADD COLUMN IF NOT EXISTS phone text;
 ALTER TABLE public.doctors_auth ADD COLUMN IF NOT EXISTS specialty text DEFAULT 'General Practitioner';
 ALTER TABLE public.doctors_auth ADD COLUMN IF NOT EXISTS location text DEFAULT 'Nigeria';
 ALTER TABLE public.doctors_auth ADD COLUMN IF NOT EXISTS license_number text;
@@ -959,6 +977,10 @@ ALTER TABLE public.chat_messages ADD COLUMN IF NOT EXISTS recipient_id text;
 ALTER TABLE public.chat_messages ADD COLUMN IF NOT EXISTS recipient_type text;
 ALTER TABLE public.chat_messages ADD COLUMN IF NOT EXISTS message_type text DEFAULT 'text';
 ALTER TABLE public.chat_messages ADD COLUMN IF NOT EXISTS message_content text;
+ALTER TABLE public.chat_messages ADD COLUMN IF NOT EXISTS attachment_path text;
+ALTER TABLE public.chat_messages ADD COLUMN IF NOT EXISTS attachment_mime_type text;
+ALTER TABLE public.chat_messages ADD COLUMN IF NOT EXISTS attachment_size_bytes integer;
+ALTER TABLE public.chat_messages ADD COLUMN IF NOT EXISTS duration_seconds integer;
 ALTER TABLE public.chat_messages ADD COLUMN IF NOT EXISTS is_read boolean DEFAULT false;
 
 ALTER TABLE public.appointments ADD COLUMN IF NOT EXISTS doctor_name text;
@@ -1278,6 +1300,8 @@ CREATE INDEX IF NOT EXISTS idx_prescriptions_facility ON public.prescriptions(fa
 CREATE INDEX IF NOT EXISTS idx_prescriptions_consultation ON public.prescriptions(consultation_id);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_consultation ON public.chat_messages(consultation_id);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_sender_recipient ON public.chat_messages(sender_id, recipient_id);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_audio_attachment ON public.chat_messages(consultation_id, created_at DESC) WHERE message_type = 'audio';
+CREATE INDEX IF NOT EXISTS idx_video_signals_room_seq ON public.video_signals(room_id, seq);
 CREATE INDEX IF NOT EXISTS idx_clinical_notes_patient ON public.patient_clinical_notes(patient_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_clinical_notes_doctor ON public.patient_clinical_notes(doctor_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_vital_requests_consultation ON public.vital_parameter_requests(consultation_id);
@@ -1285,7 +1309,6 @@ CREATE INDEX IF NOT EXISTS idx_vital_requests_patient_status ON public.vital_par
 CREATE INDEX IF NOT EXISTS idx_vitals_consultation ON public.vital_parameters(consultation_id);
 CREATE INDEX IF NOT EXISTS idx_vitals_patient ON public.vital_parameters(patient_id);
 CREATE INDEX IF NOT EXISTS idx_vitals_doctor ON public.vital_parameters(doctor_id);
-CREATE INDEX IF NOT EXISTS idx_video_signals_room_seq ON public.video_signals(room_id, seq);
 CREATE INDEX IF NOT EXISTS idx_doctor_availability_slots_doctor_date ON public.doctor_availability_slots(doctor_id, slot_date);
 CREATE INDEX IF NOT EXISTS idx_admin_files_uploaded_at ON public.admin_files(uploaded_at DESC);
 CREATE INDEX IF NOT EXISTS idx_token_transactions_patient_reference ON public.token_transactions(patient_id, reference);
@@ -1336,3 +1359,5 @@ DROP VIEW IF EXISTS public.consultation_ng;
 CREATE VIEW public.consultation_ng AS SELECT * FROM public.consultations_ng;
 
 NOTIFY pgrst, 'reload schema';
+INSERT INTO public.gd_schema_migrations (migration_id)
+VALUES ('core-full-repair') ON CONFLICT (migration_id) DO NOTHING;

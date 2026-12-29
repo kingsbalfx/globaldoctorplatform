@@ -147,3 +147,16 @@ CREATE TRIGGER update_pharmacy_dispense_updated_at BEFORE UPDATE ON pharmacy_dis
 
 DROP TRIGGER IF EXISTS update_lab_workflow_updated_at ON lab_workflow_orders;
 CREATE TRIGGER update_lab_workflow_updated_at BEFORE UPDATE ON lab_workflow_orders FOR EACH ROW EXECUTE FUNCTION update_phase3_updated_at();
+
+CREATE TABLE IF NOT EXISTS public.gd_schema_migrations (
+  migration_id TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  source_sha256 TEXT,
+  applied_by TEXT NOT NULL DEFAULT current_user
+);
+ALTER TABLE public.gd_schema_migrations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL PRIVILEGES ON TABLE public.gd_schema_migrations FROM PUBLIC, anon, authenticated;
+GRANT ALL PRIVILEGES ON TABLE public.gd_schema_migrations TO service_role;
+INSERT INTO public.gd_schema_migrations(migration_id)
+VALUES ('phase3-hospital-phc') ON CONFLICT (migration_id) DO NOTHING;
+NOTIFY pgrst, 'reload schema';

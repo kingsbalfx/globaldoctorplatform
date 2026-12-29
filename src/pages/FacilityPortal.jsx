@@ -8,6 +8,8 @@ import { useError } from '../components/ErrorHandler'
 import ProfileAvatar, { getGenderLabel } from '../components/ProfileAvatar'
 import { PortalArtBanner, TelehealthHeroArt } from '../components/TelehealthArt'
 import HealthPhaseNavigation from '../components/HealthPhaseNavigation'
+import VitalParametersMonitor from '../components/VitalParametersMonitor'
+import FacilityPhcWorkspace from '../components/FacilityPhcWorkspace'
 
 const FACILITY_TYPES = [
   { id: 'phc', label: 'Primary Health Care (PHC)' },
@@ -221,15 +223,16 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
   }
 
   const loadFacilityPatients = async (limit = patientListLimit, search = patientSearch) => {
-    if (!facility?.id || !pin.trim()) return
+    if (!facility?.id || !facility.session_proof) return
     try {
       const params = new URLSearchParams({
-        pin: pin.trim(),
         limit: String(limit),
         offset: '0',
       })
       if (search.trim()) params.set('search', search.trim())
-      const response = await apiFetch(`/api/facilities/${encodeURIComponent(facility.id)}/patients?${params.toString()}`)
+      const response = await apiFetch(`/api/facilities/${encodeURIComponent(facility.id)}/patients?${params.toString()}`, {
+        headers: { 'x-actor-type': 'facility', 'x-actor-id': facility.id, 'x-session-proof': facility.session_proof },
+      })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Failed to load facility patients')
       setFacilityPatients(Array.isArray(data.patients) ? data.patients : [])
@@ -242,10 +245,11 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
   }
 
   const loadFacilityStats = async () => {
-    if (!facility?.id || !pin.trim()) return
+    if (!facility?.id || !facility.session_proof) return
     try {
-      const params = new URLSearchParams({ pin: pin.trim() })
-      const response = await apiFetch(`/api/facilities/${encodeURIComponent(facility.id)}/stats?${params.toString()}`)
+      const response = await apiFetch(`/api/facilities/${encodeURIComponent(facility.id)}/stats`, {
+        headers: { 'x-actor-type': 'facility', 'x-actor-id': facility.id, 'x-session-proof': facility.session_proof },
+      })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Failed to load facility stats')
       setFacilityStats(data)
@@ -298,10 +302,9 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
     try {
       const response = await apiFetch(`/api/referrals/facility/redeem`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-actor-type': 'facility', 'x-actor-id': facility.id, 'x-session-proof': facility.session_proof || '' },
         body: JSON.stringify({
           facilityId: facility.id,
-          pin: pin.trim(),
           code: redeemCode.trim().toUpperCase(),
         }),
       })
@@ -343,10 +346,9 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
     try {
       const response = await apiFetch(`/api/patients/facility/register`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-actor-type': 'facility', 'x-actor-id': facility.id, 'x-session-proof': facility.session_proof || '' },
         body: JSON.stringify({
           facilityId: facility.id,
-          facilityPin: pin.trim(),
           name: patientName.trim(),
           phone: patientPhone.trim(),
           gender: patientGender,
@@ -378,8 +380,9 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
     setLoading(true)
     setError('')
     try {
-      const params = new URLSearchParams({ pin: pin.trim() })
-      const response = await apiFetch(`/api/facilities/${encodeURIComponent(facility.id)}/patients/${encodeURIComponent(selectedPatientId.trim())}/record?${params.toString()}`)
+      const response = await apiFetch(`/api/facilities/${encodeURIComponent(facility.id)}/patients/${encodeURIComponent(selectedPatientId.trim())}/record`, {
+        headers: { 'x-actor-type': 'facility', 'x-actor-id': facility.id, 'x-session-proof': facility.session_proof },
+      })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Failed to load patient record')
       setPatientRecord(data)
@@ -401,9 +404,8 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
     try {
       const response = await apiFetch(`/api/facilities/${encodeURIComponent(facility.id)}/patients/${encodeURIComponent(editingPatient.id)}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-actor-type': 'facility', 'x-actor-id': facility.id, 'x-session-proof': facility.session_proof },
         body: JSON.stringify({
-          pin: pin.trim(),
           name: editingPatient.name,
           phone: editingPatient.phone,
           ...(nextPatientPin ? { patientPin: nextPatientPin } : {}),
@@ -443,13 +445,12 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
     try {
       const response = await apiFetch(`/api/consultations/start`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-actor-type': 'facility', 'x-actor-id': facility.id, 'x-session-proof': facility.session_proof || '' },
         body: JSON.stringify({
           patientId: selectedPatientId.trim(),
           doctorId: selectedDoctorId,
           channel,
           facilityId: facility.id,
-          facilityPin: pin.trim(),
           track: 'economy',
           durationMin: Number(durationMin) || 15,
         }),
@@ -475,10 +476,9 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
     try {
       const response = await apiFetch(`/api/consultations/end`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-actor-type': 'facility', 'x-actor-id': facility?.id || '', 'x-session-proof': facility?.session_proof || '' },
         body: JSON.stringify({
           consultationId: consultation.id,
-          facilityPin: pin.trim(),
           durationMin: Number(durationMin) || 15,
         }),
       })
@@ -654,7 +654,7 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
           </div>
         </div>
 
-        <div className="mt-6 grid gap-4 sm:grid-cols-4">
+        <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <button
             type="button"
             onClick={() => setActiveTab('consult')}
@@ -691,6 +691,15 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
           >
             Prescriptions
           </button>
+          {facility?.type === 'phc' && <button
+            type="button"
+            onClick={() => setActiveTab('phc')}
+            className={`rounded-2xl px-4 py-3 text-sm font-semibold transition ${
+              activeTab === 'phc' ? 'bg-cyan-700 text-white' : 'bg-cyan-50 text-cyan-900 hover:bg-cyan-100'
+            }`}
+          >
+            PHC Workflows
+          </button>}
         </div>
 
         {error && <p className="mt-4 text-sm text-red-600">{error}</p>}
@@ -1071,7 +1080,17 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
                   userType="facility"
                   patientId={selectedPatientId.trim()}
                   doctorId={selectedDoctorId}
+                  sessionProof={facility?.session_proof || ''}
                   onEndCall={endConsultation}
+                />
+                <VitalParametersMonitor
+                  consultationId={consultation.id}
+                  patientId={selectedPatientId.trim()}
+                  doctorId={selectedDoctorId}
+                  facilityId={facility?.id || ''}
+                  userType="facility"
+                  sessionProof={facility?.session_proof || ''}
+                  compact
                 />
                 <div className="mt-4">
                   <LiveDocumentAlerts
@@ -1080,11 +1099,23 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
                     patientName={patientRecord?.patient?.name || patientName}
                     doctor={selectedDoctor}
                     facilityId={facility?.id}
+                    actorType="facility"
+                    actorId={facility?.id}
+                    sessionProof={facility?.session_proof || ''}
                   />
                 </div>
               </div>
             )}
           </div>
+        )}
+
+        {activeTab === 'phc' && facility?.type === 'phc' && (
+          <FacilityPhcWorkspace
+            facility={facility}
+            sessionProof={facility?.session_proof || ''}
+            consultationId={consultation?.id || ''}
+            doctorId={selectedDoctorId}
+          />
         )}
 
         {activeTab === 'redeem' && (
@@ -1183,11 +1214,13 @@ function FacilityPortal({ logoutSignal = 0, onSessionChange }) {
               patientId={selectedPatientId.trim()}
               facilityId={facility?.id}
               consultationId={consultation?.id}
+              facilitySessionProof={facility?.session_proof || ''}
             />
             <LabRequestManager
               patientId={selectedPatientId.trim()}
               facilityId={facility?.id}
               consultationId={consultation?.id}
+              facilitySessionProof={facility?.session_proof || ''}
             />
           </div>
         )}

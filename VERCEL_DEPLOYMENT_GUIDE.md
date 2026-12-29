@@ -1,167 +1,64 @@
-# GlobalDoc Connect - Vercel Deployment Guide
+# Vercel deployment guide
 
-## 🚀 Complete Deployment to Vercel
+This repository deploys a Vite/React web app and one Express API function. The API entry is `api/index.js`, which exports `server/index.js`. Payments use Kora and application data uses Supabase.
 
-This guide will walk you through deploying your full-stack telehealth platform to Vercel.
+## Before deploying
 
-### Prerequisites
+1. Use Node.js 20 and confirm the repository checks locally:
 
-1. **Vercel Account**: Sign up at [vercel.com](https://vercel.com)
-2. **GitHub Repository**: Your code should be pushed to GitHub
-3. **Stripe Account**: For payment processing
-4. **Supabase Account**: For database (optional, can use demo data)
-
-### Step 1: Prepare Your Environment Variables
-
-Create a `.env` file in your project root with the following variables:
-
-```bash
-# Database (Optional - using demo data if not set)
-DATABASE_URL=postgresql://username:password@host:5432/database
-
-# Stripe Payment Processing (Required)
-STRIPE_SECRET_KEY=sk_test_your_actual_stripe_secret_key
-STRIPE_PUBLISHABLE_KEY=pk_test_your_actual_stripe_publishable_key
-STRIPE_WEBHOOK_SECRET=whsec_your_actual_webhook_secret
-
-# Supabase (Optional - for real-time features)
-VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_KEY=your_actual_supabase_anon_key
-
-# API Configuration
-VITE_API_BASE=https://your-vercel-app.vercel.app
-PORT=4000
-
-# Security (Generate a random string)
-JWT_SECRET=your_secure_random_jwt_secret_here
-```
-
-### Step 2: Install Vercel CLI
-
-```bash
-npm install -g vercel
-```
-
-### Step 3: Login to Vercel
-
-```bash
-vercel login
-```
-
-### Step 4: Deploy to Vercel
-
-#### Option A: Using Vercel CLI (Recommended)
-
-1. **Navigate to your project directory:**
    ```bash
-   cd /path/to/your/globaldoc-platform
+   npm ci
+   npm test
+   npm run build
+   npm run verify:migrations
    ```
 
-2. **Deploy:**
-   ```bash
-   vercel
-   ```
+2. Apply the reviewed Supabase schema/migration path described in `README.md` and `docs/SUPABASE_AND_VOICE_AI_SETUP.md`.
+3. Configure a private `support-documents` bucket. The consultation audio migration creates the private `consultation-audio` bucket.
+4. Confirm the project’s production URL and every approved browser origin. Set `APP_BASE_URL` and `CORS_ALLOWED_ORIGINS` to the production origin plus any deliberately supported frontend origins.
 
-3. **Follow the prompts:**
-   - Link to existing project or create new? → Create new
-   - Project name → `globaldoc-platform` (or your choice)
-   - Directory → `./` (current directory)
+## Vercel environment variables
 
-#### Option B: Using Vercel Dashboard
+Set server variables in each intended Vercel environment. Do not expose server secrets with a `VITE_` prefix.
 
-1. Go to [vercel.com](https://vercel.com)
-2. Click "New Project"
-3. Import your GitHub repository
-4. Vercel will auto-detect your settings
+| Variable | Purpose |
+|---|---|
+| `SUPABASE_URL` | Server-side Supabase project URL. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only privileged database/Storage access. |
+| `VITE_SUPABASE_URL` | Browser Supabase Auth project URL. |
+| `VITE_SUPABASE_KEY` | Browser-safe Supabase anon/public key. |
+| `JWT_SECRET` | Stable signing secret for server-issued actor and consultation proofs. |
+| `APP_BASE_URL` | Canonical public app URL used in links and CORS. |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated exact allowed browser origins. |
+| `CRON_SECRET` | Bearer credential required by the scheduled appointment reminder endpoint. |
+| `KORA_SECRET_KEY` | Server-side Kora checkout/verification. |
+| `KORA_CHARGE_CURRENCY` | `NGN` or `USD` for token and prepaid-plan checkout. |
+| `KORA_USD_EXCHANGE_RATE` | Current NGN per USD rate used for NGN charges and NGN revenue accounting. Token checkout fails closed until this is a valid positive number. |
+| `OPENAI_API_KEY` | Optional support/Health AI service key. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Support email and email campaigns. |
+| `TERMII_BASE_URL`, `TERMII_API_KEY`, `TERMII_SMS_SENDER_ID` | SMS delivery. |
+| `TERMII_WHATSAPP_DEVICE_ID`, `TERMII_WHATSAPP_TEMPLATE_ID` | Approved WhatsApp template delivery. |
+| `AGORA_APP_ID`, `AGORA_APP_CERTIFICATE` | Agora token generation where configured. |
+| `VIDEO_TURN_URLS`, `VIDEO_TURN_SHARED_SECRET` | Optional coturn relay using time-limited credentials. The TURN server must use the same REST shared secret. |
+| `DRUGBANK_API_KEY` | Licensed DrugBank clinical API. |
+| `DOSE_SCREENING_ADAPTER_URL`, `DOSE_SCREENING_ADAPTER_TOKEN` | Private contracted dose-screening adapter. |
 
-### Step 5: Configure Environment Variables
+The exact current variable list is `.env.example`. Do not paste credentials into source, docs or support messages.
 
-In the Vercel dashboard:
+## Project settings
 
-1. Go to your project → Settings → Environment Variables
-2. Add all variables from your `.env` file:
+- Framework/build command: `npm run build`.
+- Output directory: `dist`.
+- API function: `api/index.js`, maximum duration configured in `vercel.json`.
+- `VITE_API_BASE` is for local development. Production uses the deployed page origin for API calls.
+- Vercel Preview and Production environment variables are separate; configure both intentionally.
 
-| Variable | Value | Environment |
-|----------|-------|-------------|
-| `STRIPE_SECRET_KEY` | Your Stripe secret key | Production |
-| `STRIPE_PUBLISHABLE_KEY` | Your Stripe publishable key | Production |
-| `VITE_SUPABASE_URL` | Your Supabase URL | Production |
-| `VITE_SUPABASE_KEY` | Your Supabase anon key | Production |
-| `VITE_API_BASE` | `https://your-app-name.vercel.app` | Production |
-| `JWT_SECRET` | Random secure string | Production |
-| `NODE_ENV` | `production` | Production |
+## Post-deployment checks
 
-### Step 6: Configure Stripe Webhooks (Optional but Recommended)
+1. Open the public landing page and confirm `/api/health` returns the service readiness response.
+2. Sign in with synthetic patient, doctor, facility and admin accounts in a non-production database.
+3. Confirm actor access boundaries, consultation signaling, private audio-note playback, Storage privacy, payments and provider delivery with test credentials.
+4. Confirm required Supabase migrations and PostgREST schema refresh completed.
+5. Check server logs and provider dashboards for failed requests without logging credentials or patient content.
 
-1. In Stripe Dashboard → Webhooks
-2. Add endpoint: `https://your-app-name.vercel.app/api/webhooks/stripe`
-3. Select events: `payment_intent.succeeded`, `payment_intent.payment_failed`
-4. Copy the webhook secret to `STRIPE_WEBHOOK_SECRET`
-
-### Step 7: Deploy and Test
-
-1. **Trigger deployment:**
-   ```bash
-   vercel --prod
-   ```
-
-2. **Check deployment status:**
-   - Visit your Vercel dashboard
-   - Check build logs for any errors
-
-3. **Test your application:**
-   - Frontend: `https://your-app-name.vercel.app`
-   - API: `https://your-app-name.vercel.app/api/doctors`
-
-### Step 8: Custom Domain (Optional)
-
-1. In Vercel dashboard → Settings → Domains
-2. Add your custom domain
-3. Update DNS records as instructed
-4. Update `VITE_API_BASE` environment variable with your custom domain
-
-### Troubleshooting
-
-#### Build Failures
-- Check Vercel build logs
-- Ensure all dependencies are in `package.json`
-- Verify `vercel.json` configuration
-
-#### API Issues
-- Check that `VITE_API_BASE` is set correctly
-- Verify environment variables are set in Vercel dashboard
-- Test API endpoints directly
-
-#### Static Asset Issues
-- Ensure `logo.png` and `background.png` are in `public/` folder
-- Check that paths in code use `/logo.png` (not `./logo.png`)
-
-### Production Checklist
-
-- [ ] Environment variables configured
-- [ ] Stripe keys are production keys (not test)
-- [ ] Custom domain configured (optional)
-- [ ] SSL certificate active
-- [ ] Database connected (if using external DB)
-- [ ] All features tested:
-  - [ ] Doctor search
-  - [ ] Patient registration/login
-  - [ ] Payment processing
-  - [ ] Video chat (if implemented)
-  - [ ] Admin dashboard
-  - [ ] File uploads
-
-### Performance Optimization
-
-1. **Enable Analytics**: Vercel → Settings → Analytics
-2. **Configure Caching**: Add cache headers in API responses
-3. **Optimize Images**: Use Vercel's Image Optimization
-4. **Monitor Usage**: Check Vercel dashboard for usage metrics
-
-### Support
-
-- Vercel Docs: https://vercel.com/docs
-- Stripe Docs: https://stripe.com/docs
-- Supabase Docs: https://supabase.com/docs
-
-Your telehealth platform is now live! 🎉
+A green deployment only proves that Vercel built and started the configured code. It does not establish safe clinical use, legal compliance, vendor availability or correct live database permissions.

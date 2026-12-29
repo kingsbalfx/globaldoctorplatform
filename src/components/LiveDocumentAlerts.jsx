@@ -4,7 +4,7 @@ import { apiFetch } from '../lib/apiFetch'
 import { downloadPrescription } from './PrescriptionManager'
 import { downloadLabRequest } from './LabRequestManager'
 
-function LiveDocumentAlerts({ consultationId, patientId, patientName, doctor, facilityId }) {
+function LiveDocumentAlerts({ consultationId, patientId, patientName, doctor, facilityId, actorType, actorId, sessionProof = '' }) {
   const [latestItem, setLatestItem] = useState(null)
   const [recentItems, setRecentItems] = useState([])
   const seenRef = useRef(new Set())
@@ -39,8 +39,8 @@ function LiveDocumentAlerts({ consultationId, patientId, patientName, doctor, fa
       }
 
       const [prescriptionResponse, labResponse] = await Promise.all([
-        apiFetch(`/api/prescriptions?${prescriptionParams.toString()}`),
-        apiFetch(`/api/labs/orders?${labParams.toString()}`),
+        apiFetch(`/api/prescriptions?${prescriptionParams.toString()}`, { headers: { 'x-actor-type': actorType || '', 'x-actor-id': actorId || '', 'x-session-proof': sessionProof } }),
+        apiFetch(`/api/labs/orders?${labParams.toString()}`, { headers: { 'x-actor-type': actorType || '', 'x-actor-id': actorId || '', 'x-session-proof': sessionProof } }),
       ])
       const [prescriptionData, labData] = await Promise.all([
         prescriptionResponse.json().catch(() => ({})),

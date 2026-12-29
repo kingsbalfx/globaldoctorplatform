@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react'
 import { apiFetch, readApiJson } from '../lib/apiFetch'
 import { useError } from './ErrorHandler'
 
-function PatientFileManager({ patientId }) {
+function PatientFileManager({ patient }) {
   const { addError } = useError()
+  const patientId = patient?.id
   const [files, setFiles] = useState([])
   const [selectedFile, setSelectedFile] = useState(null)
   const [uploading, setUploading] = useState(false)
@@ -16,7 +17,9 @@ function PatientFileManager({ patientId }) {
   const loadFiles = async () => {
     setLoading(true)
     try {
-      const response = await apiFetch(`/api/patients/files?patientId=${encodeURIComponent(patientId)}`)
+      const response = await apiFetch(`/api/patients/files?patientId=${encodeURIComponent(patientId)}`, {
+        headers: { 'x-actor-type': 'patient', 'x-actor-id': patientId, 'x-session-proof': patient?.session_proof || '' },
+      })
       const data = await readApiJson(response)
       if (!response.ok) throw new Error(data.error || 'Failed to load patient files')
       setFiles(data.files || [])
@@ -44,7 +47,7 @@ function PatientFileManager({ patientId }) {
         const base64 = reader.result.split(',')[1]
         const response = await apiFetch(`/api/patients/files/upload`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'x-actor-type': 'patient', 'x-actor-id': patientId, 'x-session-proof': patient?.session_proof || '' },
           body: JSON.stringify({
             patientId,
             name: selectedFile.name,
@@ -70,7 +73,9 @@ function PatientFileManager({ patientId }) {
 
   const handleDownload = async (fileId) => {
     try {
-      const response = await apiFetch(`/api/patients/files/${fileId}/download?patientId=${encodeURIComponent(patientId)}`)
+      const response = await apiFetch(`/api/patients/files/${encodeURIComponent(fileId)}/download?patientId=${encodeURIComponent(patientId)}`, {
+        headers: { 'x-actor-type': 'patient', 'x-actor-id': patientId, 'x-session-proof': patient?.session_proof || '' },
+      })
       if (!response.ok) {
         throw new Error('Download failed')
       }

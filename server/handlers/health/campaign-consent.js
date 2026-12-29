@@ -29,7 +29,9 @@ export default async function handler(req, res) {
   const channel = clean(body.channel, 24).toLowerCase()
   if (!CHANNELS.includes(channel)) return jsonError(res, 400, 'Choose SMS, WhatsApp, or email.')
   if (actor.type === 'doctor' && ['sms', 'whatsapp'].includes(channel)) {
-    return jsonError(res, 409, 'Doctor SMS and WhatsApp preferences are unavailable until verified doctor phone numbers are supported. Email consent is available now.')
+    const { data: doctor, error: doctorError } = await supabase.from('doctors').select('id,phone').eq('id', actor.id).maybeSingle()
+    if (doctorError) return jsonError(res, 503, 'Doctor contact details could not be checked.')
+    if (!doctor?.phone) return jsonError(res, 409, 'Add a mobile phone number to your doctor profile before enabling SMS or WhatsApp.')
   }
   if (typeof body.consentGiven !== 'boolean') return jsonError(res, 400, 'consentGiven must be an explicit true or false value.')
 

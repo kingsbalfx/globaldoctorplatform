@@ -26,6 +26,7 @@ const VITALS = [
   { id: 'reaction_time', label: 'Reaction Time', unit: 'ms', method: 'manual', icon: ICONS.timer, guide: 'Enter a reaction time result from a validated test or phone assessment.' },
   { id: 'glucose', label: 'Blood Glucose', unit: 'mg/dL', method: 'manual', icon: ICONS.glucose, guide: 'Use a glucometer or supported wearable/device value, then save the reading.' },
   { id: 'weight', label: 'Weight', unit: 'kg', method: 'manual', icon: ICONS.weight, guide: 'Use a scale or connected device value, then save the reading.' },
+  { id: 'notes', label: 'Clinical notes', unit: '', method: 'manual', icon: ICONS.stress, guide: 'Add a short observation linked to this consultation.' },
 ]
 
 function getVital(parameterName) {
@@ -92,7 +93,7 @@ function estimateBpm(samples, seconds) {
   return null
 }
 
-function VitalParametersMonitor({ consultationId, patientId, doctorId, userType, compact = false }) {
+function VitalParametersMonitor({ consultationId, patientId, doctorId, facilityId = '', userType, sessionProof = '', compact = false }) {
   const { addError } = useError()
   const videoRef = useRef(null)
   const canvasRef = useRef(null)
@@ -110,6 +111,12 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
   const [progress, setProgress] = useState(0)
   const [captureHint, setCaptureHint] = useState('')
   const [acceptedRequestId, setAcceptedRequestId] = useState('')
+  const [facilityParameterName, setFacilityParameterName] = useState('blood_pressure')
+
+  const sessionHeaders = () => {
+    const actorId = userType === 'patient' ? patientId : userType === 'doctor' ? doctorId : facilityId
+    return { 'x-session-proof': sessionProof, 'x-actor-type': userType, 'x-actor-id': actorId || '' }
+  }
 
   const rememberActiveRequest = (request) => {
     activeRequestRef.current = request || null
@@ -130,8 +137,7 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
   }
 
   const loadRequests = async () => {
-    if (!consultationId && !patientId && !doctorId) return
-    if (userType !== 'doctor' && !consultationId) {
+    if (!consultationId) {
       setRequests([])
       rememberAcceptedRequestId('')
       rememberActiveRequest(null)
@@ -141,14 +147,14 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
     if (patientId) params.set('patientId', patientId)
     if (consultationId) params.set('consultationId', consultationId)
     if (userType === 'doctor' && doctorId) params.set('doctorId', doctorId)
-    const response = await apiFetch(`/api/vital-requests?${params.toString()}`)
+    const response = await apiFetch(`/api/vital-requests?${params.toString()}`, { headers: sessionHeaders() })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(data.error || 'Failed to load vital requests')
     const rows = (Array.isArray(data.requests) ? data.requests : [])
       .filter((request) => userType === 'doctor' || String(request.consultation_id || '') === String(consultationId || ''))
     setRequests(rows)
 
-    if (userType !== 'doctor') {
+    if (userType === 'patient') {
       const activeRow = rows.find((request) => {
         const isSameRequest = request.id === activeRequestRef.current?.id || request.id === acceptedRequestIdRef.current
         return isSameRequest && (request.status === 'pending' || request.status === 'measuring')
@@ -176,8 +182,7 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
   }
 
   const loadVitals = async () => {
-    if (!consultationId && !patientId && !doctorId) return
-    if (userType !== 'doctor' && !consultationId) {
+    if (!consultationId) {
       setVitals([])
       return
     }
@@ -185,7 +190,7 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
     if (consultationId) params.set('consultationId', consultationId)
     if (patientId) params.set('patientId', patientId)
     if (doctorId && userType === 'doctor') params.set('doctorId', doctorId)
-    const response = await apiFetch(`/api/vital-parameters?${params.toString()}`)
+    const response = await apiFetch(`/api/vital-parameters?${params.toString()}`, { headers: sessionHeaders() })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(data.error || 'Failed to load vital readings')
     setVitals(Array.isArray(data.vitals) ? data.vitals : [])
@@ -198,11 +203,12 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
     }
     const response = await apiFetch('/api/vital-requests', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
       body: JSON.stringify({
         consultationId,
         patientId,
         doctorId,
+        facilityId: facilityId || null,
         parameterName: vital.id,
         instructions: vital.guide,
       }),
@@ -217,7 +223,7 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
     if (!request?.id) return
     const response = await apiFetch(`/api/vital-requests/${encodeURIComponent(request.id)}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
       body: JSON.stringify({ status }),
     })
     const data = await response.json().catch(() => ({}))
@@ -250,11 +256,12 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
     }
     const response = await apiFetch('/api/vital-parameters', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...sessionHeaders() },
       body: JSON.stringify({
         consultation_id: resolvedConsultationId,
         patient_id: resolvedPatientId,
         doctor_id: resolvedDoctorId,
+        facility_id: facilityId || null,
         request_id: request?.id || null,
         parameter_name: resolvedParameterName,
         parameter_value: value,
@@ -263,6 +270,7 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
         confidence,
         metadata,
         measured_at: new Date().toISOString(),
+        idempotency_key: `${userType}:${userType === 'patient' ? patientId : userType === 'doctor' ? doctorId : facilityId}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`,
       }),
     })
     const data = await response.json().catch(() => ({}))
@@ -495,29 +503,35 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
     rememberAcceptedRequestId('')
     setManualValue('')
     handledRequestsRef.current = new Set()
-  }, [consultationId, patientId, doctorId, userType])
+  }, [consultationId, patientId, doctorId, facilityId, userType, sessionProof])
 
   useEffect(() => {
     void Promise.all([loadRequests(), loadVitals()]).catch((error) => addError(error.message, 'error'))
+    const onVitalsUpdated = (event) => {
+      if (String(event?.detail?.consultationId || '') !== String(consultationId || '')) return
+      void loadVitals().catch(() => null)
+    }
+    window.addEventListener('globaldoc:vitals-updated', onVitalsUpdated)
     const interval = window.setInterval(() => {
       void Promise.all([loadRequests(), loadVitals()]).catch(() => null)
     }, 3500)
     return () => {
+      window.removeEventListener('globaldoc:vitals-updated', onVitalsUpdated)
       window.clearInterval(interval)
       void stopCamera()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [consultationId, patientId, doctorId, userType])
+  }, [consultationId, patientId, doctorId, facilityId, userType, sessionProof])
 
   const actionableRequests = requests.filter((request) => request.status === 'pending' || request.status === 'measuring')
-  const currentPatientRequest = userType === 'doctor'
+  const currentPatientRequest = userType !== 'patient'
     ? null
     : requests.filter((request) => request.status === 'pending').sort((a, b) => new Date(a.requested_at) - new Date(b.requested_at))[0]
   const pending = requests.filter((request) => request.status === 'pending')
   const measuringRequests = requests.filter((request) => request.status === 'measuring')
 
-  if (userType !== 'doctor' && !consultationId && !currentPatientRequest && !activeRequest) return null
-  if (compact && userType !== 'doctor' && !currentPatientRequest && !activeRequest) return null
+  if (userType === 'patient' && !consultationId && !currentPatientRequest && !activeRequest) return null
+  if (compact && userType === 'patient' && !currentPatientRequest && !activeRequest) return null
 
   return (
     <div className={compact ? 'space-y-4' : 'space-y-6'}>
@@ -555,7 +569,35 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
         </div>
       )}
 
-      {userType !== 'doctor' && currentPatientRequest && acceptedRequestId !== currentPatientRequest.id && (
+      {userType === 'facility' && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            const vital = getVital(facilityParameterName)
+            void saveVital({ value: manualValue, unit: vital.unit, source: 'facility_manual' }).catch((error) => addError(error.message || 'Could not save facility vital.', 'error'))
+          }}
+          className="rounded-3xl border border-cyan-200 bg-cyan-50 p-5 shadow-sm"
+        >
+          <h3 className="text-lg font-bold text-slate-900">Facility vital signs</h3>
+          <p className="mt-1 text-sm text-slate-600">Save observations to this active consultation and share them with the patient and doctor.</p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-[190px_1fr_auto]">
+            <select value={facilityParameterName} onChange={(event) => setFacilityParameterName(event.target.value)} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm">
+              {VITALS.map((vital) => <option key={vital.id} value={vital.id}>{vital.label}</option>)}
+            </select>
+            <input
+              value={manualValue}
+              onChange={(event) => setManualValue(event.target.value)}
+              required
+              maxLength={facilityParameterName === 'notes' ? 2000 : facilityParameterName === 'blood_pressure' ? 7 : 12}
+              className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm"
+              placeholder={facilityParameterName === 'blood_pressure' ? '120/80' : facilityParameterName === 'notes' ? 'Observation or note' : `Enter ${getVital(facilityParameterName).label}`}
+            />
+            <button type="submit" disabled={!consultationId || !manualValue.trim()} className="rounded-2xl bg-brand-700 px-5 py-3 text-sm font-semibold text-white disabled:opacity-50">Save and sync</button>
+          </div>
+        </form>
+      )}
+
+      {userType === 'patient' && currentPatientRequest && acceptedRequestId !== currentPatientRequest.id && (
         <div className="rounded-3xl bg-white p-6 shadow-lg">
           <h3 className="text-lg font-semibold text-slate-900">Doctor Vital Requests</h3>
           <p className="mt-1 text-sm text-slate-500">Accept this request before the capture panel opens.</p>
@@ -591,7 +633,7 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
         </div>
       )}
 
-      {userType !== 'doctor' && activeRequest && acceptedRequestId === activeRequest.id && (
+      {userType === 'patient' && activeRequest && acceptedRequestId === activeRequest.id && (
         <div className="rounded-3xl border border-brand-200 bg-brand-50 p-6 shadow-lg">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="flex items-start gap-4">
@@ -662,7 +704,7 @@ function VitalParametersMonitor({ consultationId, patientId, doctorId, userType,
         </div>
       )}
 
-      {(userType === 'doctor' || !compact) && <div className="rounded-3xl bg-white p-6 shadow-lg">
+      {(userType === 'doctor' || userType === 'facility' || !compact) && <div className="rounded-3xl bg-white p-6 shadow-lg">
         <h3 className="text-lg font-semibold text-slate-900">Saved Vital Signs</h3>
         {vitals.length === 0 ? (
           <p className="mt-3 rounded-2xl bg-slate-50 p-4 text-sm text-slate-600">No vital readings saved yet.</p>

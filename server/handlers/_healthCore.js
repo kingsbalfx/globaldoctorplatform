@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { actorSessionFromRequest, verifyActorSessionProof as verifySignedActorSessionProof } from '../auth/actor-session-proof.js'
 
 export function db() {
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
@@ -27,32 +27,12 @@ export function jsonError(res, status, message, extra = {}) {
 }
 
 export function verifyActorSessionProof(proof, actorType, actorId) {
-  const secret = String(process.env.JWT_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
-  if (!secret || !proof || !actorType || !actorId) return false
-  const parts = String(proof).split('.')
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return false
-  const [payload, signature] = parts
-  const expected = createHmac('sha256', secret).update(payload).digest('base64url')
-  const providedBuffer = Buffer.from(signature)
-  const expectedBuffer = Buffer.from(expected)
-  if (providedBuffer.length !== expectedBuffer.length || !timingSafeEqual(providedBuffer, expectedBuffer)) return false
-  try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-    return parsed.purpose === 'actor_session'
-      && Number(parsed.expiresAt) > Date.now()
-      && String(parsed.actorType) === String(actorType)
-      && String(parsed.actorId) === String(actorId)
-  } catch {
-    return false
-  }
+  return verifySignedActorSessionProof(proof, actorType, actorId)
 }
 
 export function getActorSession(req) {
-  const actorType = clean(req?.headers?.['x-actor-type'], 24).toLowerCase()
-  const actorId = clean(req?.headers?.['x-actor-id'], 180)
-  const sessionProof = clean(req?.headers?.['x-session-proof'], 1200)
-  if (!['patient', 'doctor'].includes(actorType) || !actorId || !verifyActorSessionProof(sessionProof, actorType, actorId)) return null
-  return { type: actorType, id: actorId }
+  const actor = actorSessionFromRequest(req)
+  return actor ? { type: actor.actorType, id: actor.actorId } : null
 }
 
 export async function doctorHasPatientRelationship(supabase, doctorId, patientId) {
@@ -82,6 +62,16 @@ export async function authorizePatientAccess(supabase, req, patientId, options =
     if (options.doctorOnly) return { ok: false, status: 403, error: 'Only an authorised doctor may perform this action.' }
     if (actor.id !== targetPatientId) return { ok: false, status: 403, error: 'Patients can only access their own health records.' }
     if (options.patientOnly === false) return { ok: false, status: 403, error: 'This action is not available to patient accounts.' }
+    return { ok: true, actor, patientId: targetPatientId }
+  }
+
+  if (actor.type === 'facility') {
+    if (!options.facilityAllowed || options.patientOnly) return { ok: false, status: 403, error: 'Facility access is not enabled for this health record action.' }
+    const { data: patient, error } = await supabase.from('patients').select('id,facility_id').eq('id', targetPatientId).maybeSingle()
+    if (error) return { ok: false, status: 503, error: 'Facility patient access could not be verified.' }
+    if (!patient || String(patient.facility_id || '') !== actor.id) {
+      return { ok: false, status: 403, error: 'This patient is not linked to your facility.' }
+    }
     return { ok: true, actor, patientId: targetPatientId }
   }
 

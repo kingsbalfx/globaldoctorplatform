@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { apiFetch } from '../lib/apiFetch'
 import { useError } from '../components/ErrorHandler'
 
-function AppointmentScheduler({ patientId, onScheduled }) {
+function AppointmentScheduler({ patientId, sessionProof = '', onScheduled }) {
   const { addError } = useError()
   const [doctors, setDoctors] = useState([])
   const [doctorId, setDoctorId] = useState('')
@@ -39,7 +39,7 @@ function AppointmentScheduler({ patientId, onScheduled }) {
     try {
       const response = await apiFetch(`/api/appointments`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-actor-type': 'patient', 'x-actor-id': patientId, 'x-session-proof': sessionProof },
         body: JSON.stringify({
           patientId,
           doctorId,

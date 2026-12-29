@@ -1,4 +1,4 @@
-import express from 'express'
+﻿import express from 'express'
 import cors from 'cors'
 import dotenv from 'dotenv'
 import axios from 'axios'
@@ -17,6 +17,8 @@ import clinicalSafetyHandler from './handlers/clinical/medication-orders.js'
 import clinicalMedicationSafetyHandler from './handlers/clinical/medication-safety.js'
 import campaignConsentHandler from './handlers/health/campaign-consent.js'
 import campaignDeliveryHandler from './handlers/health/campaign-delivery.js'
+import campaignDeliveryWorkerHandler from './handlers/health/campaign-delivery-worker.js'
+import { campaignOptOutHandler, deliveryReceiptHandler as campaignDeliveryReceiptHandler } from './handlers/health/campaign-webhooks.js'
 import populationHealthHandler from './handlers/health/population.js'
 import aiRecordsHandler from './handlers/health/ai-records.js'
 import supportTicketsHandler from './handlers/support/tickets.js'
@@ -24,12 +26,31 @@ import clinicalNotesHandler from './handlers/clinical/notes.js'
 import supportCreateHandler from './handlers/support/create.js'
 import supportIntakeHandler from './handlers/support/intake.js'
 import supportMessagesHandler from './handlers/support/messages.js'
+import { actorSessionFromRequest, createActorSessionProof, getRequestSessionProof, verifyActorSessionProof } from './auth/actor-session-proof.js'
+import { registerConsultationVitalsRoutes } from './routes/consultation-vitals.js'
+import { registerFacilityPhcRoutes } from './routes/facility-phc.js'
+import { registerVideoSignalRoutes } from './routes/video-signal.js'
+import { doctorHasPatientRelationship } from './handlers/_healthCore.js'
 const { RtcTokenBuilder, RtcRole } = pkg
 
 dotenv.config()
 
 const app = express()
-app.use(cors())
+const allowedCorsOrigins = new Set([
+  'https://globaldoctorplatform.vercel.app',
+  ...String(process.env.APP_BASE_URL || '').split(',').map((origin) => origin.trim()).filter(Boolean),
+  ...String(process.env.CORS_ALLOWED_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean),
+])
+app.use(cors({
+  credentials: true,
+  origin(origin, callback) {
+    if (!origin || allowedCorsOrigins.has(origin)) return callback(null, true)
+    if (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+      return callback(null, true)
+    }
+    return callback(new Error('Origin is not allowed by CORS'))
+  },
+}))
 app.use(express.json({ limit: '8mb' }))
 app.use(express.urlencoded({ extended: true, limit: '8mb' }))
 
@@ -45,8 +66,16 @@ app.all('/api/clinical/medication-safety', clinicalMedicationSafetyHandler)
 app.all('/api/health/population', populationHealthHandler)
 app.all('/api/health/campaign-consent', campaignConsentHandler)
 app.all('/api/health/campaign-delivery', campaignDeliveryHandler)
+app.all('/api/health/campaign-delivery-worker', campaignDeliveryWorkerHandler)
+app.all('/api/health/campaign-delivery-receipt', campaignDeliveryReceiptHandler)
+app.all('/api/health/campaign-opt-out', campaignOptOutHandler)
 app.all('/api/health/ai-records', aiRecordsHandler)
-app.all('/api/support/tickets', supportTicketsHandler)
+app.all('/api/support/tickets', distributedRateLimit('support', 60, 60, (req) => {
+  const moduleName = String(req.query?.module || '').toLowerCase()
+  return ['health-assistant', 'clinical-assistant', 'assistant'].includes(moduleName)
+    ? { limit: 12, windowSeconds: 60 }
+    : { limit: 60, windowSeconds: 60 }
+}), supportTicketsHandler)
 app.all('/api/clinical/notes', clinicalNotesHandler)
 app.all('/api/support/create', supportCreateHandler)
 app.all('/api/support/intake', supportIntakeHandler)
@@ -57,8 +86,9 @@ const AGORA_APP_CERTIFICATE = process.env.AGORA_APP_CERTIFICATE
 const VIDEO_TURN_URLS = String(process.env.VIDEO_TURN_URLS || process.env.TURN_URLS || '').split(',').map((item) => item.trim()).filter(Boolean)
 const VIDEO_TURN_USERNAME = String(process.env.VIDEO_TURN_USERNAME || process.env.TURN_USERNAME || '').trim()
 const VIDEO_TURN_CREDENTIAL = String(process.env.VIDEO_TURN_CREDENTIAL || process.env.TURN_CREDENTIAL || process.env.TURN_PASSWORD || '').trim()
+const VIDEO_TURN_SHARED_SECRET = String(process.env.VIDEO_TURN_SHARED_SECRET || '').trim()
 
-// ---------- Supabase server‑side client ----------
+// ---------- Supabase serverâ€‘side client ----------
 const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
 const SUPABASE_HTTP_TIMEOUT_MS = Math.max(3000, Number(process.env.SUPABASE_HTTP_TIMEOUT_MS || 7000))
@@ -74,24 +104,59 @@ function timeoutFetch(url, options = {}) {
   return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timeout))
 }
 if (!supabaseUrl || !supabaseServiceKey) {
-  console.error('❌ FATAL: Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in environment variables.')
+  console.error('âŒ FATAL: Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in environment variables.')
 }
 const supabase = createClient(supabaseUrl, supabaseServiceKey, {
   auth: { autoRefreshToken: false, persistSession: false },
   global: { fetch: timeoutFetch },
 })
 
+app.use('/api/chat/messages', distributedRateLimit('chat', 60, 60))
+app.use('/api/chat/audio', distributedRateLimit('chat-audio', 60, 60, (req) => ({
+  limit: req.method === 'POST' ? 8 : 60,
+  windowSeconds: 60,
+})))
+app.use('/api/video-signal', distributedRateLimit('video-signal', 360, 60, (req) => ({
+  limit: req.method === 'POST' ? 120 : 360,
+  windowSeconds: 60,
+})))
+app.use('/api/video/ice-servers', distributedRateLimit('video-ice-config', 60, 60))
+
+function distributedRateLimit(scope, defaultLimit, defaultWindowSeconds, resolvePolicy = null) {
+  return async (req, res, next) => {
+    try {
+      const policy = resolvePolicy?.(req) || { limit: defaultLimit, windowSeconds: defaultWindowSeconds }
+      const forwardedFor = req.headers?.['x-vercel-forwarded-for'] || req.headers?.['x-forwarded-for'] || ''
+      const observedIp = String(forwardedFor).split(',')[0].trim() || req.socket?.remoteAddress || 'unknown'
+      const actor = req.body?.senderId || req.query?.senderId || req.query?.userId || req.query?.actorId || req.body?.actorId || ''
+      const identity = crypto.createHash('sha256').update(`${observedIp}:${actor}`).digest('hex')
+      const { data, error } = await supabase.rpc('gd_consume_api_rate_limit', {
+        p_bucket_key: `${scope}:${identity}`,
+        p_limit: policy.limit,
+        p_window_seconds: policy.windowSeconds,
+      })
+      if (error || typeof data !== 'boolean') {
+        console.error('Shared API rate limiter unavailable:', error?.message || 'invalid RPC response')
+        return res.status(503).json({ error: 'Request protection is temporarily unavailable.' })
+      }
+      if (!data) return res.status(429).json({ error: 'Too many requests. Please try again shortly.' })
+      return next()
+    } catch (error) {
+      console.error('Shared API rate limiter failed:', error.message)
+      return res.status(503).json({ error: 'Request protection is temporarily unavailable.' })
+    }
+  }
+}
+
 const KORA_SECRET_KEY = String(process.env.KORA_SECRET_KEY || '').trim()
 const KORA_BASE_URL = String(process.env.KORA_BASE_URL || 'https://api.korapay.com').trim().replace(/\/+$/, '')
 const KORA_CHARGE_CURRENCY = String(process.env.KORA_CHARGE_CURRENCY || 'NGN').trim().toUpperCase()
-const KORA_USD_EXCHANGE_RATE = Number(process.env.KORA_USD_EXCHANGE_RATE || 1600)
-const TOKEN_PURCHASE_SPLIT = Object.freeze({
-  doctorsPool: 0.5,
-  adminManagement: 0.4,
-  platform: 0.1,
+const KORA_USD_EXCHANGE_RATE = Number(process.env.KORA_USD_EXCHANGE_RATE)
+const TOKEN_SUBSCRIPTION_PLANS = Object.freeze({
+  monthly: Object.freeze({ plan: 'monthly', priceUSD: 50, tokensIncluded: 500, durationDays: 30 }),
+  yearly: Object.freeze({ plan: 'yearly', priceUSD: 500, tokensIncluded: 6000, durationDays: 365 }),
 })
 const CONSULTATION_PROOF_TTL_MS = Math.max(60 * 60 * 1000, Number(process.env.CONSULTATION_PROOF_TTL_MS || 7 * 24 * 60 * 60 * 1000))
-const ACTOR_SESSION_PROOF_TTL_MS = Math.max(60 * 60 * 1000, Number(process.env.ACTOR_SESSION_PROOF_TTL_MS || 30 * 24 * 60 * 60 * 1000))
 const CONSULTATION_SIGNING_SECRET = String(process.env.JWT_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
 if (!CONSULTATION_SIGNING_SECRET) {
   console.warn('JWT_SECRET is not configured. Secure patient/doctor session proofs cannot be issued.')
@@ -99,14 +164,14 @@ if (!CONSULTATION_SIGNING_SECRET) {
 
 // ---------- STARTUP DIAGNOSTICS ----------
 if (process.env.NODE_ENV !== 'production' || process.env.RUN_STARTUP_DIAGNOSTICS === 'true') void (async () => {
-  console.log('🔍 Running startup diagnostics...')
+  console.log('ðŸ” Running startup diagnostics...')
   
   // Test Supabase connection
   const { data: adminCount, error: dbError } = await supabase.from('admins').select('*', { count: 'exact', head: true })
   if (dbError) {
-    console.error('❌ Cannot reach Supabase:', dbError.message)
+    console.error('âŒ Cannot reach Supabase:', dbError.message)
   } else {
-    console.log('✅ Supabase connection OK')
+    console.log('âœ… Supabase connection OK')
   }
 
   // Check check_password function
@@ -114,22 +179,19 @@ if (process.env.NODE_ENV !== 'production' || process.env.RUN_STARTUP_DIAGNOSTICS
   if (fnError) {
     // Do not call every RPC failure a missing function: permission, schema-cache,
     // connection and transient API errors have different remediation paths.
-    console.error('❌ check_password RPC diagnostic failed:', {
+    console.error('âŒ check_password RPC diagnostic failed:', {
       code: fnError.code || null,
       message: fnError.message || 'No error message returned',
       details: fnError.details || null,
       hint: fnError.hint || null,
     })
   } else {
-    console.log('✅ check_password function exists')
+    console.log('âœ… check_password function exists')
   }
 })()
 
 // ---------- ID generator ----------
 const generateId = (prefix) => `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
-let videoSignalSeq = 0
-const videoSignalFallbackRooms = new Map()
-const VIDEO_SIGNAL_FALLBACK_TTL_MS = 10 * 60 * 1000
 
 function createConsultationProof(consultationId, actorType, actorId) {
   if (!CONSULTATION_SIGNING_SECRET || !consultationId || !actorType || !actorId) return ''
@@ -162,46 +224,38 @@ function verifyConsultationProof(proof, consultationId, actorType, actorId) {
   }
 }
 
-function createActorSessionProof(actorType, actorId) {
-  if (!CONSULTATION_SIGNING_SECRET || !actorType || !actorId) return ''
-  const payload = Buffer.from(JSON.stringify({
-    purpose: 'actor_session',
-    actorType: String(actorType),
-    actorId: String(actorId),
-    expiresAt: Date.now() + ACTOR_SESSION_PROOF_TTL_MS,
-  })).toString('base64url')
-  const signature = crypto.createHmac('sha256', CONSULTATION_SIGNING_SECRET).update(payload).digest('base64url')
-  return `${payload}.${signature}`
-}
-
-function verifyActorSessionProof(proof, actorType, actorId) {
-  if (!CONSULTATION_SIGNING_SECRET || !proof) return false
-  const [payload, signature] = String(proof).split('.')
-  if (!payload || !signature) return false
-  const expected = crypto.createHmac('sha256', CONSULTATION_SIGNING_SECRET).update(payload).digest('base64url')
-  const providedBuffer = Buffer.from(signature)
-  const expectedBuffer = Buffer.from(expected)
-  if (providedBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(providedBuffer, expectedBuffer)) return false
-  try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-    return parsed.purpose === 'actor_session'
-      && parsed.expiresAt > Date.now()
-      && String(parsed.actorType) === String(actorType)
-      && String(parsed.actorId) === String(actorId)
-  } catch {
-    return false
-  }
-}
-
-function getRequestSessionProof(req) {
-  return String(req.headers['x-session-proof'] || req.body?.sessionProof || req.query?.sessionProof || '').trim()
-}
-
 function generateReadablePatientId(kind = 'HRN') {
   const code = String(kind || 'HRN').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4) || 'HRN'
   const stamp = Date.now().toString().slice(-6)
   const random = crypto.randomBytes(2).toString('hex').toUpperCase()
   return `PID-${code}-${stamp}${random}`
+}
+
+function hasFacilitySessionProof(req, facilityId) {
+  return String(req.headers?.['x-actor-type'] || '') === 'facility'
+    && String(req.headers?.['x-actor-id'] || '') === String(facilityId || '')
+    && verifyActorSessionProof(getRequestSessionProof(req), 'facility', facilityId)
+}
+
+async function authorizePatientRecordActor(req, patientId) {
+  const actorType = String(req.headers?.['x-actor-type'] || '')
+  const actorId = String(req.headers?.['x-actor-id'] || '')
+  if (!['patient', 'doctor', 'facility'].includes(actorType)
+    || !verifyActorSessionProof(getRequestSessionProof(req), actorType, actorId)) {
+    return { ok: false, status: 401, error: 'A valid signed session is required.' }
+  }
+  if (actorType === 'patient') {
+    return actorId === String(patientId) ? { ok: true, actorType, actorId } : { ok: false, status: 403, error: 'Patients can only access their own records.' }
+  }
+  if (actorType === 'doctor') {
+    const related = await doctorHasPatientRelationship(supabase, actorId, patientId)
+    return related ? { ok: true, actorType, actorId } : { ok: false, status: 403, error: 'This patient is not linked to your clinical records.' }
+  }
+  const { data: patient, error } = await supabase.from('patients').select('facility_id').eq('id', String(patientId)).maybeSingle()
+  if (error) return { ok: false, status: 503, error: 'Facility patient access could not be verified.' }
+  return patient && String(patient.facility_id || '') === actorId
+    ? { ok: true, actorType, actorId }
+    : { ok: false, status: 403, error: 'This patient is not linked to your facility.' }
 }
 
 function getPatientIdPrefixForFacilityType(type) {
@@ -210,11 +264,16 @@ function getPatientIdPrefixForFacilityType(type) {
   return 'FAC'
 }
 
-function buildVideoIceServers() {
+function buildVideoIceServers(actorId = '') {
   const iceServers = [
     { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
   ]
-  if (VIDEO_TURN_URLS.length > 0 && VIDEO_TURN_USERNAME && VIDEO_TURN_CREDENTIAL) {
+  if (VIDEO_TURN_URLS.length > 0 && VIDEO_TURN_SHARED_SECRET && actorId) {
+    const expiresAt = Math.floor(Date.now() / 1000) + 60 * 60
+    const username = `${expiresAt}:${String(actorId).slice(0, 120)}`
+    const credential = crypto.createHmac('sha1', VIDEO_TURN_SHARED_SECRET).update(username).digest('base64')
+    iceServers.push({ urls: VIDEO_TURN_URLS, username, credential })
+  } else if (VIDEO_TURN_URLS.length > 0 && VIDEO_TURN_USERNAME && VIDEO_TURN_CREDENTIAL) {
     iceServers.push({
       urls: VIDEO_TURN_URLS,
       username: VIDEO_TURN_USERNAME,
@@ -231,33 +290,6 @@ function withTimeout(promise, ms, fallbackValue) {
       setTimeout(() => resolve(fallbackValue), ms)
     }),
   ])
-}
-
-function rememberFallbackVideoSignal(message) {
-  const roomId = String(message.room_id || '')
-  if (!roomId) return
-  const now = Date.now()
-  for (const [key, value] of videoSignalFallbackRooms.entries()) {
-    if (now - Number(value.updatedAt || 0) > VIDEO_SIGNAL_FALLBACK_TTL_MS) {
-      videoSignalFallbackRooms.delete(key)
-    }
-  }
-  const room = videoSignalFallbackRooms.get(roomId) || { signals: [], updatedAt: now }
-  room.signals.push(message)
-  room.signals = room.signals.slice(-300)
-  room.updatedAt = now
-  videoSignalFallbackRooms.set(roomId, room)
-}
-
-function readFallbackVideoSignals({ roomId, senderId, type, since }) {
-  const room = videoSignalFallbackRooms.get(String(roomId))
-  if (!room) return []
-  return room.signals
-    .filter((signal) => String(signal.sender_id) !== String(senderId))
-    .filter((signal) => !type || String(signal.type) === String(type))
-    .filter((signal) => Number(signal.seq || 0) > Number(since || 0))
-    .sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0))
-    .slice(-100)
 }
 
 // ---------- Utility helpers ----------
@@ -329,15 +361,58 @@ function extractKoraCheckoutUrl(payload) {
     || ''
 }
 
+function getKoraUsdExchangeRate() {
+  if (!Number.isFinite(KORA_USD_EXCHANGE_RATE) || KORA_USD_EXCHANGE_RATE <= 0 || KORA_USD_EXCHANGE_RATE > 1000000) {
+    throw new Error('KORA_USD_EXCHANGE_RATE must be set to the current NGN per USD rate before token conversion can run')
+  }
+  return KORA_USD_EXCHANGE_RATE
+}
+
 function buildKoraTokenCharge(amountUSD) {
   const currency = KORA_CHARGE_CURRENCY || 'NGN'
-  const exchangeRate = Number.isFinite(KORA_USD_EXCHANGE_RATE) && KORA_USD_EXCHANGE_RATE > 0
-    ? KORA_USD_EXCHANGE_RATE
-    : 1600
+  if (!['NGN', 'USD'].includes(currency)) {
+    throw new Error('KORA_CHARGE_CURRENCY must be NGN or USD for token and subscription checkout')
+  }
+  const normalizedAmountUSD = Number(amountUSD)
+  if (!Number.isFinite(normalizedAmountUSD) || normalizedAmountUSD <= 0 || !Number.isInteger(normalizedAmountUSD)) {
+    throw new Error('The USD charge amount must be a positive whole number')
+  }
+  const exchangeRate = getKoraUsdExchangeRate()
   const amount = currency === 'USD'
-    ? Math.round(Number(amountUSD))
-    : Math.round(Number(amountUSD) * exchangeRate)
+    ? normalizedAmountUSD
+    : Math.round(normalizedAmountUSD * exchangeRate)
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    throw new Error('The converted Kora charge amount is outside the supported safe range')
+  }
   return { amount, currency, exchangeRate }
+}
+
+function moneyInMinorUnits(value) {
+  const amount = Number(value)
+  return Number.isFinite(amount) ? Math.round(amount * 100) : null
+}
+
+function validateKoraChargeAgainstPayment(payload, payment) {
+  const data = payload?.data || {}
+  const providerReference = String(data.reference || data.payment_reference || '').trim()
+  const expectedReference = String(payment?.reference || '').trim()
+  const expectedCurrency = String(payment?.currency || '').trim().toUpperCase()
+  const chargeAmount = moneyInMinorUnits(data.amount)
+  const paidAmount = data.amount_paid === undefined || data.amount_paid === null
+    ? chargeAmount
+    : moneyInMinorUnits(data.amount_paid)
+  const expectedAmount = moneyInMinorUnits(payment?.amount)
+
+  if (!providerReference || providerReference !== expectedReference) {
+    return { valid: false, reason: 'Kora reference does not match the pending payment.' }
+  }
+  if (!expectedCurrency || String(data.currency || '').trim().toUpperCase() !== expectedCurrency) {
+    return { valid: false, reason: 'Kora payment currency does not match the pending payment.' }
+  }
+  if (expectedAmount === null || chargeAmount === null || chargeAmount !== expectedAmount || paidAmount !== expectedAmount) {
+    return { valid: false, reason: 'Kora paid amount does not match the expected checkout amount.' }
+  }
+  return { valid: true, reason: '' }
 }
 
 function isValidEmail(value) {
@@ -538,7 +613,7 @@ function parsePaymentMetadata(payment) {
     patientId: payment.patient_id || '',
     tokensExpected: tokenMatch
       ? Number(tokenMatch[1])
-      : Math.round(Number(payment.amount || 0) / Math.max(1, KORA_USD_EXCHANGE_RATE) * 10),
+      : null,
     koraAmount: payment.amount,
     koraCurrency: payment.currency,
     createdMs: tokenMatch ? Number(tokenMatch[2]) : legacyMatch ? Number(legacyMatch[1]) : null,
@@ -575,58 +650,32 @@ async function creditTokenPurchasePayment(payment, source = 'kora') {
   if (!payment) return { credited: false, tokens: null, reason: 'Payment not found' }
   const metadata = parsePaymentMetadata(payment)
   const patientId = payment.patient_id || metadata.patientId
-  const tokensExpected = Math.round(Number(metadata.tokensExpected || 0))
+  const tokensExpected = Number(metadata.tokensExpected || 0)
+  const amountUSD = Number(metadata.amountUSD || 0)
   const paymentReference = payment.reference || payment.provider_reference || payment.id || ''
-  if (!patientId || tokensExpected <= 0) {
+  if (!patientId || !Number.isInteger(tokensExpected) || tokensExpected <= 0
+    || !Number.isInteger(amountUSD) || amountUSD <= 0 || !payment.id || !paymentReference) {
     return { credited: false, tokens: null, reason: 'Payment metadata is incomplete' }
   }
 
-  const alreadyCredited = paymentReference ? await hasTokenCreditForPayment(patientId, paymentReference) : false
-  if (alreadyCredited) {
-    const tokens = await getPatientTokenBalance(patientId)
-    if (!['success', 'completed'].includes(String(payment.status || '').toLowerCase())) {
-      await supabase.from('payments').update({ status: 'success' }).eq('id', payment.id)
-    }
-    return { credited: false, tokens, reason: 'Payment already credited' }
+  const result = await supabase.rpc('gd_credit_verified_token_payment', {
+    p_payment_id: String(payment.id),
+    p_patient_id: String(patientId),
+    p_payment_reference: String(paymentReference),
+    p_payment_type: 'token_purchase',
+    p_tokens: tokensExpected,
+    p_amount_usd: amountUSD,
+    p_plan: null,
+    p_duration_days: 0,
+  })
+  if (result.error) throw result.error
+  const credit = Array.isArray(result.data) ? result.data[0] : result.data
+  if (!credit) throw new Error('Atomic token payment credit returned no result')
+  const tokens = Number(credit.balance_after)
+  if (!credit.credited) {
+    return { credited: false, tokens: Number.isFinite(tokens) ? tokens : null, reason: credit.message || 'Payment was already processed' }
   }
 
-  const currentTokens = await getPatientTokenBalance(patientId)
-  await ensurePatientTokenLedgerBaseline(patientId, currentTokens)
-  const claim = await insertAdaptive('token_transactions', {
-    id: generateId('txn'),
-    patient_id: patientId,
-    transaction_type: 'purchase',
-    amount: tokensExpected,
-    description: `Token purchase via ${source} (${paymentReference})`,
-    reference: paymentReference || null,
-    metadata: {
-      paymentId: payment.id,
-      provider: payment.provider || payment.payment_provider || 'kora',
-      source,
-      tokensExpected,
-    },
-    created_at: new Date().toISOString(),
-  })
-  if (claim.error) {
-    if (String(claim.error.code || '') === '23505') {
-      return { credited: false, tokens: await getPatientTokenBalance(patientId), reason: 'Payment already credited' }
-    }
-    throw claim.error
-  }
-
-  const tokens = await creditPatientTokens(patientId, tokensExpected, `Token purchase via ${source} (${paymentReference})`, {
-    reference: paymentReference,
-    currentBalance: currentTokens,
-    skipTransaction: true,
-    metadata: {
-      paymentId: payment.id,
-      provider: payment.provider || payment.payment_provider || 'kora',
-      source,
-      tokensExpected,
-    },
-  })
-  await supabase.from('payments').update({ status: 'success' }).eq('id', payment.id)
-  await recordTokenRevenueSplit(payment, metadata).catch((error) => console.warn('Token revenue split skipped:', error.message))
   const patient = await findPatientByIdentifier(patientId)
   const emailDelivery = await sendUserNotificationEmail({
     userId: patient?.id || patientId,
@@ -645,52 +694,35 @@ async function creditTokenPurchasePayment(payment, source = 'kora') {
 
 async function creditSubscriptionPayment(payment, source = 'kora') {
   if (!payment) return { credited: false, tokens: null, reason: 'Payment not found' }
-  if (['success', 'completed'].includes(String(payment.status || '').toLowerCase())) {
-    const patientId = payment.patient_id || parsePaymentMetadata(payment).patientId
-    const tokens = patientId ? await getPatientTokenBalance(patientId) : null
-    return { credited: false, tokens, reason: 'Subscription payment already credited' }
-  }
-
   const metadata = parsePaymentMetadata(payment)
   const patientId = payment.patient_id || metadata.patientId
-  const plan = String(metadata.plan || 'monthly')
-  const tokensIncluded = Math.round(Number(metadata.tokensIncluded || 0))
-  const amountUSD = Number(metadata.amountUSD || metadata.price || 0)
-  if (!patientId || tokensIncluded <= 0 || !amountUSD) {
-    return { credited: false, tokens: null, reason: 'Subscription metadata is incomplete' }
+  const plan = TOKEN_SUBSCRIPTION_PLANS[String(metadata.plan || '')]
+  const tokensIncluded = Number(metadata.tokensIncluded || 0)
+  const amountUSD = Number(metadata.amountUSD || 0)
+  const paymentReference = payment.reference || payment.provider_reference || payment.id || ''
+  if (!patientId || !payment.id || !paymentReference || !plan
+    || tokensIncluded !== plan.tokensIncluded || amountUSD !== plan.priceUSD) {
+    return { credited: false, tokens: null, reason: 'Subscription payment metadata is incomplete' }
   }
 
-  const { data: existing } = await supabase
-    .from('subscriptions')
-    .select('id')
-    .eq('patient_id', patientId)
-    .eq('status', 'active')
-    .maybeSingle()
-  if (!existing) {
-    const now = new Date()
-    const expiresAt = plan === 'monthly'
-      ? new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString()
-      : plan === 'yearly'
-        ? new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000).toISOString()
-        : new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString()
-    const subscription = {
-      id: generateId('sub'),
-      patient_id: patientId,
-      plan,
-      amount_usd: amountUSD,
-      price: amountUSD,
-      tokens_included: tokensIncluded,
-      status: 'active',
-      started_at: now.toISOString(),
-      created_at: now.toISOString(),
-      expires_at: expiresAt,
-    }
-    const insert = await insertAdaptive('subscriptions', subscription)
-    if (insert.error) return { credited: false, tokens: null, reason: insert.error.message }
+  const result = await supabase.rpc('gd_credit_verified_token_payment', {
+    p_payment_id: String(payment.id),
+    p_patient_id: String(patientId),
+    p_payment_reference: String(paymentReference),
+    p_payment_type: 'subscription',
+    p_tokens: tokensIncluded,
+    p_amount_usd: amountUSD,
+    p_plan: plan.plan,
+    p_duration_days: plan.durationDays,
+  })
+  if (result.error) throw result.error
+  const credit = Array.isArray(result.data) ? result.data[0] : result.data
+  if (!credit) throw new Error('Atomic subscription payment credit returned no result')
+  const tokens = Number(credit.balance_after)
+  if (!credit.credited) {
+    return { credited: false, tokens: Number.isFinite(tokens) ? tokens : null, reason: credit.message || 'Subscription payment was already processed' }
   }
 
-  const tokens = await creditPatientTokens(patientId, tokensIncluded, `Subscription payment via ${source}: ${plan} - ${tokensIncluded} tokens`)
-  await supabase.from('payments').update({ status: 'success' }).eq('id', payment.id)
   const patient = await findPatientByIdentifier(patientId)
   const emailDelivery = await sendUserNotificationEmail({
     userId: patient?.id || patientId,
@@ -698,13 +730,13 @@ async function creditSubscriptionPayment(payment, source = 'kora') {
     email: patient?.email,
     name: patient?.name,
     subject: 'GlobalDoc subscription activated',
-    message: `Your ${plan} subscription was activated and ${tokensIncluded} tokens were added. Your new balance is ${tokens} tokens.`,
+    message: `Your ${plan.plan} prepaid plan was activated and ${tokensIncluded} tokens were added. Your new balance is ${tokens} tokens.`,
     actionUrl: `${getPublicAppUrl()}/patient`,
     purpose: 'subscription_receipt',
     resourceType: 'payment',
     resourceId: payment.id,
   })
-  return { credited: true, tokens, emailDelivery, reason: 'Subscription activated and tokens credited' }
+  return { credited: true, tokens, emailDelivery, reason: `Prepaid ${plan.plan} subscription activated and tokens credited` }
 }
 
 async function insertPaymentRecord(row) {
@@ -910,7 +942,7 @@ function sanitizePatientSession(patient) {
 
 function sanitizeDoctorForResponse(doctor) {
   if (!doctor) return null
-  const { password, doctors, ...rest } = doctor
+  const { password, doctors, phone, ...rest } = doctor
   const isOnline = isDoctorRecentlyOnline(doctor)
   const earningsTokens = Number(doctor.earningsTokens ?? doctor.earnings_tokens ?? doctors?.earnings_tokens ?? 0) || 0
   const gender = doctor.gender || doctor.sex || doctors?.gender || ''
@@ -952,7 +984,8 @@ function sanitizeDoctorForResponse(doctor) {
 
 function sanitizeDoctorSession(doctor) {
   const sanitized = sanitizeDoctorForResponse(doctor)
-  return sanitized ? { ...sanitized, session_proof: createActorSessionProof('doctor', sanitized.id) } : null
+  const phone = String(doctor?.phone ?? doctor?.doctors?.phone ?? '').trim()
+  return sanitized ? { ...sanitized, phone, session_proof: createActorSessionProof('doctor', sanitized.id) } : null
 }
 
 async function findPatientByIdentifier(identifier) {
@@ -1008,6 +1041,7 @@ function normalizeDoctorPayload(body = {}) {
     email: String(body.email || '').trim().toLowerCase(),
     password: String(body.password || '').trim(),
     name: String(body.name || '').trim(),
+    phone: String(body.phone || '').trim(),
     specialty,
     location: String(body.location || '').trim(),
     languages: Array.isArray(body.languages)
@@ -1306,8 +1340,8 @@ async function getServerSettings() {
     settings[row.key] = row.value
   }
   return {
-    minimumSubscriptionUSD: Number(settings.minimumSubscriptionUSD) || 10,
-    patientMinimumDepositUSD: Number(settings.patientMinimumDepositUSD) || 10,
+    minimumSubscriptionUSD: Math.min(10000, Math.max(1, Math.ceil(Number(settings.patientMinimumDepositUSD || settings.minimumSubscriptionUSD) || 10))),
+    patientMinimumDepositUSD: Math.min(10000, Math.max(1, Math.ceil(Number(settings.patientMinimumDepositUSD || settings.minimumSubscriptionUSD) || 10))),
     tokenPerUSDFirstPurchase: Number(settings.tokenPerUSDFirstPurchase) || 10,
     tokenPerUSDRepeatPurchase: Number(settings.tokenPerUSDRepeatPurchase) || 7.5,
     tokenToUSD: Number(settings.tokenToUSD) || 10,
@@ -1597,7 +1631,7 @@ async function convertNgnToDoctorTokens(amountNgn) {
   const amount = Math.max(0, Number(amountNgn) || 0)
   if (amount <= 0) return 0
   const settings = await getServerSettings()
-  const tokens = (amount / KORA_USD_EXCHANGE_RATE) * settings.tokenToUSD
+  const tokens = (amount / getKoraUsdExchangeRate()) * settings.tokenToUSD
   return Math.max(1, Math.round(tokens))
 }
 
@@ -1605,7 +1639,7 @@ async function convertNgnToPatientTokens(amountNgn) {
   const amount = Math.max(0, Number(amountNgn) || 0)
   if (amount <= 0) return 0
   const settings = await getServerSettings()
-  const tokens = (amount / KORA_USD_EXCHANGE_RATE) * settings.tokenToUSD
+  const tokens = (amount / getKoraUsdExchangeRate()) * settings.tokenToUSD
   return Math.max(1, Math.ceil(tokens))
 }
 
@@ -1879,33 +1913,6 @@ async function recordConsultationFinancials({
   return { ok: true, split: revenueSplit, tokensCharged, existing: false }
 }
 
-async function recordTokenRevenueSplit(payment, metadata = {}) {
-  const amountUsd = Number(metadata.amountUSD || metadata.amount_usd || 0)
-  const amountNgn = Number(payment?.amount || 0)
-  const baseAmount = amountNgn > 0 ? amountNgn : Math.round(amountUsd * KORA_USD_EXCHANGE_RATE)
-  if (!baseAmount) return
-  const doctorsPoolNgn = Math.round(baseAmount * TOKEN_PURCHASE_SPLIT.doctorsPool)
-  const adminNgn = Math.round(baseAmount * TOKEN_PURCHASE_SPLIT.adminManagement)
-  const companyNgn = baseAmount - doctorsPoolNgn - adminNgn
-  await insertAdaptive('token_revenue_splits', {
-    id: generateId('trsplit'),
-    payment_id: payment.id,
-    patient_id: payment.patient_id || metadata.patientId || null,
-    amount_ngn: baseAmount,
-    doctors_pool_ngn: doctorsPoolNgn,
-    admin_ngn: adminNgn,
-    company_ngn: companyNgn,
-    status: 'pending_distribution',
-    metadata: {
-      source: 'token_purchase',
-      rule: '50% doctors pool, 40% admin/management, 10% platform',
-      split: TOKEN_PURCHASE_SPLIT,
-      tokensExpected: metadata.tokensExpected || null,
-    },
-    created_at: new Date().toISOString(),
-  })
-}
-
 async function getFacilityById(facilityId) {
   const { data } = await supabase.from('facilities').select('*').eq('id', facilityId).maybeSingle()
   return data
@@ -1994,15 +2001,54 @@ async function recordAuditLog(req, entry = {}) {
 }
 
 // ---------- HEALTH ----------
-app.get('/api/health', (_req, res) => res.json({ status: 'ok' }))
+app.get('/api/health', async (_req, res) => {
+  const requiredMigrationGroups = [
+    { name: 'core-full-repair', ids: ['core-full-repair'] },
+    { name: 'phase1-5-schema', ids: ['phase1-5-consolidated', 'phase1-5-hardening'] },
+    { name: 'consultation-chat-audio', ids: ['consultation-chat-audio'] },
+    { name: 'phase3-phc-workflows', ids: ['phase3-phc-workflows'] },
+    { name: 'consultation-vitals-phase3', ids: ['consultation-vitals-phase3'] },
+    { name: 'platform-shared-rate-limits', ids: ['platform-shared-rate-limits'] },
+    { name: 'token-payment-atomic', ids: ['token-payment-atomic'] },
+    { name: 'phase6-campaign-medication-safety', ids: ['phase6-campaign-medication-safety'] },
+  ]
+  const optionalMigrations = [
+    'health-ai-token-billing',
+  ]
+  const { data, error } = await supabase
+    .from('gd_schema_migrations')
+    .select('migration_id, applied_at')
+  if (error) {
+    return res.status(503).json({
+      status: 'degraded',
+      database: 'unavailable-or-untracked',
+      migrationLedger: false,
+      missingRequired: requiredMigrationGroups.map((group) => group.name),
+    })
+  }
+  const applied = new Map((data || []).map((row) => [row.migration_id, row.applied_at]))
+  const missingRequired = requiredMigrationGroups
+    .filter((group) => !group.ids.some((id) => applied.has(id)))
+    .map((group) => group.name)
+  const missingOptional = optionalMigrations.filter((id) => !applied.has(id))
+  const status = missingRequired.length ? 'degraded' : 'ok'
+  return res.status(missingRequired.length ? 503 : 200).json({
+    status,
+    migrationLedger: true,
+    applied: Object.fromEntries(applied),
+    missingRequired,
+    missingOptional,
+  })
+})
 
 // ---------- DEBUG ----------
 app.get('/api/debug', async (req, res) => {
+  if (process.env.NODE_ENV === 'production') return res.status(404).json({ error: 'Not found' })
   const tables = ['admins', 'doctors_auth', 'doctors', 'patients', 'patient_tokens', 'facilities', 'consultations_ng']
   const results = {}
   for (const table of tables) {
     const { data, error } = await supabase.from(table).select('*', { count: 'exact', head: true })
-    results[table] = error ? `❌ ${error.message}` : `✅ ${data?.count ?? 0} rows`
+    results[table] = error ? `âŒ ${error.message}` : `âœ… ${data?.count ?? 0} rows`
   }
   const { error: fnError } = await supabase.rpc('check_password', { pass: 'x', hashed: 'x' })
   res.json({
@@ -2024,7 +2070,7 @@ app.get('/api/config', async (req, res) => {
     configured: {
       kora: Boolean(KORA_SECRET_KEY),
       agora: Boolean(AGORA_APP_ID && AGORA_APP_CERTIFICATE),
-      turn: VIDEO_TURN_URLS.length > 0 && Boolean(VIDEO_TURN_USERNAME && VIDEO_TURN_CREDENTIAL),
+      turn: VIDEO_TURN_URLS.length > 0 && Boolean(VIDEO_TURN_SHARED_SECRET || (VIDEO_TURN_USERNAME && VIDEO_TURN_CREDENTIAL)),
       smtp: Boolean((process.env.SMTP_USER || process.env.EMAIL_USER || process.env.GMAIL_USER) && (
         process.env.SMTP_PASS
         || process.env.SMTP_PASSWORD
@@ -2037,11 +2083,20 @@ app.get('/api/config', async (req, res) => {
   })
 })
 
-app.get('/api/video/ice-servers', (_req, res) => {
-  res.json({
-    iceServers: buildVideoIceServers(),
-    turnConfigured: VIDEO_TURN_URLS.length > 0 && Boolean(VIDEO_TURN_USERNAME && VIDEO_TURN_CREDENTIAL),
-  })
+app.get('/api/video/ice-servers', async (req, res) => {
+  const roomId = String(req.query.roomId || '').trim()
+  const actorId = String(req.query.userId || '').trim()
+  const actorType = String(req.query.userType || '').trim()
+  if (!roomId || !actorId || !actorType) return res.status(400).json({ error: 'Consultation and participant identity are required' })
+  const { room, error } = await findConsultationRoom(roomId)
+  if (error) return res.status(503).json({ error: 'Consultation access could not be verified' })
+  if (!actorBelongsToConsultation(req, room, actorId, actorType)) {
+    return res.status(403).json({ error: 'A valid consultation participant session is required' })
+  }
+  const turnConfigured = VIDEO_TURN_URLS.length > 0 && Boolean(
+    (VIDEO_TURN_SHARED_SECRET && actorId) || (VIDEO_TURN_USERNAME && VIDEO_TURN_CREDENTIAL)
+  )
+  res.json({ iceServers: buildVideoIceServers(actorId), turnConfigured })
 })
 
 // ---------- ADMIN LOGIN ----------
@@ -2111,6 +2166,7 @@ app.post('/api/doctors/register', async (req, res) => {
     email: payload.email,
     password: payload.password,
     name: payload.name,
+    phone: payload.phone || null,
     specialty: payload.specialty,
     location: payload.location,
     license_number: payload.licenseNumber,
@@ -2128,7 +2184,7 @@ app.post('/api/doctors/register', async (req, res) => {
   const profileId = String(authRow.id)
 
   const profile = {
-    id: profileId, name: payload.name, specialty: payload.specialty, location: payload.location,
+    id: profileId, name: payload.name, phone: payload.phone || null, specialty: payload.specialty, location: payload.location,
     languages: ['English'], rating: 0, rating_count: 0,
     availability: 'Available upon request', verified: false, is_online: false,
     fee: payload.consultationFee,
@@ -2246,6 +2302,7 @@ app.post('/api/auth/oauth/bridge', async (req, res) => {
       email: doctorEmail,
       password: '',
       name: name || doctorEmail.split('@')[0],
+      phone: String(phone || '').trim() || null,
       specialty: specialty || 'General Practitioner',
       location: location || country || 'Nigeria',
       license_number: licenseNumber || 'PENDING',
@@ -2275,6 +2332,7 @@ app.post('/api/auth/oauth/bridge', async (req, res) => {
       const { error: insertProfErr } = await insertAdaptive('doctors', {
         id: profileId,
         name: insertedDoctor.name,
+        phone: doctorProfile.phone,
         specialty: insertedDoctor.specialty,
         location: insertedDoctor.location,
         languages: ['English'],
@@ -2329,6 +2387,10 @@ app.post('/api/auth/oauth/bridge', async (req, res) => {
           message: 'Doctor session ready',
         })
       }
+      if (phone) {
+        await updateAdaptive('doctors_auth', { phone: String(phone).trim() }, (query) => query.eq('id', profileId))
+        await updateAdaptive('doctors', { phone: String(phone).trim() }, (query) => query.eq('id', profileId))
+      }
       const doctorAuthUpdates = { ...doctorProfile }
       delete doctorAuthUpdates.password
       const { data: updatedDoctor, error: updateDocErr } = await updateAdaptive('doctors_auth', doctorAuthUpdates, (query) => query.eq('id', doctor.id))
@@ -2337,6 +2399,7 @@ app.post('/api/auth/oauth/bridge', async (req, res) => {
       if (existingDoctorProfile) {
         await updateAdaptive('doctors', {
           name: doctorProfile.name,
+          phone: doctorProfile.phone,
           specialty: doctorProfile.specialty,
           location: doctorProfile.location,
           is_online: doctor.verified ? true : false,
@@ -2353,6 +2416,7 @@ app.post('/api/auth/oauth/bridge', async (req, res) => {
         await insertAdaptive('doctors', {
           id: profileId,
           name: doctorProfile.name,
+          phone: doctorProfile.phone,
           specialty: doctorProfile.specialty,
           location: doctorProfile.location,
           languages: ['English'],
@@ -2409,7 +2473,7 @@ app.post('/api/auth/oauth/bridge', async (req, res) => {
   }
 })
 
-// ---------- PATIENT AUTH (email) – lowercased ----------
+// ---------- PATIENT AUTH (email) â€“ lowercased ----------
 app.post('/api/patients/register', async (req, res) => {
   if (await blockIfPlatformPaused(req, res)) return
   const email = String(req.body.email || '').trim().toLowerCase()
@@ -2539,18 +2603,19 @@ app.post('/api/patients/login', async (req, res) => {
 app.post('/api/patients/facility/register', async (req, res) => {
   if (await blockIfPlatformPaused(req, res)) return
   const facilityId = String(req.body?.facilityId || '').trim()
-  const facilityPin = String(req.body?.facilityPin || req.body?.pin || '').trim()
   const fullName = String(req.body?.name || '').trim()
   const patientPin = String(req.body?.patientPin || req.body?.portalPin || '').trim()
   const phone = String(req.body?.phone || '').trim()
   const gender = String(req.body?.gender || req.body?.sex || '').trim()
   const profilePhotoUrl = String(req.body?.profilePhotoUrl || req.body?.profile_photo_url || '').trim()
 
-  if (!facilityId || !facilityPin || !fullName || !/^\d{6}$/.test(patientPin)) {
-    return res.status(400).json({ error: 'Facility ID, facility PIN, name, and 6-digit patient PIN required' })
+  if (!facilityId || !fullName || !/^\d{6}$/.test(patientPin)) {
+    return res.status(400).json({ error: 'Facility ID, patient name, and 6-digit patient PIN required' })
   }
+  if (!hasFacilitySessionProof(req, facilityId)) return res.status(401).json({ error: 'A valid signed facility session is required.' })
 
-  const { data: facility } = await supabase.from('facilities').select('*').eq('id', facilityId).eq('pin', facilityPin).maybeSingle()
+  const { data: facility, error: facilityError } = await supabase.from('facilities').select('*').eq('id', facilityId).maybeSingle()
+  if (facilityError) return res.status(503).json({ error: 'Facility access could not be verified.' })
   if (!facility) return res.status(401).json({ error: 'Invalid facility credentials' })
 
   const { data: existing } = await supabase.from('patients').select('id').eq('facility_id', facilityId).eq('portal_pin', patientPin).eq('name', fullName).maybeSingle()
@@ -2616,13 +2681,21 @@ app.post('/api/patients/facility/login', async (req, res) => {
   res.json({ patient: sanitizePatientSession(patient), message: 'Login successful' })
 })
 
-// ---------- TOKENS ----------
+// ---------- TOKENS AND PREPAID SUBSCRIPTION PLANS ----------
+const MAX_TOKEN_PURCHASE_USD = 10000
+
+function patientSessionIsValid(req, patientId) {
+  return verifyActorSessionProof(getRequestSessionProof(req), 'patient', patientId)
+}
+
 app.get('/api/patients/:patientId/tokens', async (req, res) => {
+  const patientId = String(req.params.patientId || '')
+  if (!patientSessionIsValid(req, patientId)) return res.status(401).json({ error: 'A valid patient session is required' })
   try {
-    const balance = await getPatientTokenBalance(req.params.patientId)
-    res.json({ tokens: balance })
+    const balance = await getPatientTokenBalance(patientId)
+    return res.json({ tokens: balance })
   } catch (error) {
-    res.status(503).json({
+    return res.status(503).json({
       error: error.name === 'AbortError' ? 'Token balance service timed out. Please retry.' : error.message || 'Could not load token balance',
       tokens: null,
     })
@@ -2630,66 +2703,114 @@ app.get('/api/patients/:patientId/tokens', async (req, res) => {
 })
 
 app.get('/api/patients/:patientId/tokens/history', async (req, res) => {
-  const { data } = await supabase.from('token_transactions').select('*').eq('patient_id', req.params.patientId).order('created_at', { ascending: false })
-  res.json({ transactions: data || [] })
+  const patientId = String(req.params.patientId || '')
+  if (!patientSessionIsValid(req, patientId)) return res.status(401).json({ error: 'A valid patient session is required' })
+  const { data, error, count } = await supabase
+    .from('token_transactions')
+    .select('id,transaction_type,amount,description,reference,created_at', { count: 'exact' })
+    .eq('patient_id', patientId)
+    .order('created_at', { ascending: false })
+    .limit(500)
+  if (error) return res.status(503).json({ error: 'Token history is temporarily unavailable' })
+  return res.json({
+    transactions: data || [],
+    hasPurchasedBefore: Number(count || 0) > 0,
+  })
 })
 
 app.post('/api/patients/:patientId/tokens/add', async (req, res) => {
-  const amount = Math.max(0, Math.round(Number(req.body?.amount || 0)))
-  if (amount <= 0) return res.status(400).json({ error: 'Valid amount required' })
-  const newBalance = await creditPatientTokens(req.params.patientId, amount, `Manual top-up of ${amount} tokens`)
-  res.json({ tokens: newBalance, message: 'Tokens added' })
+  if (!await isPlatformAdminRequest(req)) return res.status(401).json({ error: 'Administrator authentication is required' })
+  const amount = Number(req.body?.amount)
+  const reason = String(req.body?.reason || '').trim()
+  const creditId = String(req.headers['idempotency-key'] || '').trim()
+  const adminId = String(req.headers['x-admin-email'] || '').trim().toLowerCase()
+  if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1000000 || reason.length < 8 || reason.length > 500) {
+    return res.status(400).json({ error: 'Enter a whole token amount from 1 to 1,000,000 and an audit reason of 8 to 500 characters' })
+  }
+  if (!/^[a-zA-Z0-9._:-]{8,128}$/.test(creditId)) {
+    return res.status(400).json({ error: 'A stable Idempotency-Key of 8 to 128 letters, numbers, dots, underscores, colons or hyphens is required' })
+  }
+  try {
+    const { data, error } = await supabase.rpc('gd_admin_credit_patient_tokens', {
+      p_credit_id: creditId,
+      p_patient_id: String(req.params.patientId),
+      p_amount: amount,
+      p_admin_id: adminId,
+      p_reason: reason,
+    })
+    if (error) throw error
+    const credit = Array.isArray(data) ? data[0] : data
+    if (!credit) throw new Error('Atomic administrator token credit returned no result')
+    if (credit.message === 'admin_credit_idempotency_key_mismatch') {
+      return res.status(409).json({ error: 'This Idempotency-Key was already used for a different token credit.' })
+    }
+    if (credit.message === 'patient_not_found') return res.status(404).json({ error: 'Patient profile not found' })
+    if (credit.credited) {
+      await recordAuditLog(req, {
+        userId: adminId,
+        userType: 'admin',
+        action: 'patient.tokens.admin_credit',
+        resourceType: 'patient',
+        resourceId: req.params.patientId,
+        changes: { amount, reason, creditId },
+      })
+    }
+    return res.json({
+      credited: Boolean(credit.credited),
+      tokens: Number(credit.balance_after),
+      message: credit.credited ? 'Administrator token credit recorded' : 'Administrator token credit was already recorded',
+    })
+  } catch (error) {
+    return res.status(503).json({ error: error.message || 'Token credit could not be recorded' })
+  }
 })
 
-app.post('/api/patients/:patientId/tokens/purchase/initialize', async (req, res) => {
-  const { patientId } = req.params
+app.post('/api/patients/:patientId/tokens/purchase/initialize', distributedRateLimit('token-checkout', 6, 3600), async (req, res) => {
+  const patientId = String(req.params.patientId || '')
+  if (!patientSessionIsValid(req, patientId)) return res.status(401).json({ error: 'A valid patient session is required' })
   const amountUSD = safeNumber(req.body?.amountUSD)
   const settings = await getServerSettings()
-  if (amountUSD === null || amountUSD < settings.patientMinimumDepositUSD) {
-    return res.status(400).json({ error: `Minimum deposit $${settings.patientMinimumDepositUSD}` })
-  }
-  if (!Number.isInteger(amountUSD)) return res.status(400).json({ error: 'Deposit amount must be a whole number' })
-
-  const { count } = await supabase.from('token_transactions')
-    .select('*', { count: 'exact', head: true })
-    .eq('patient_id', patientId)
-    .eq('transaction_type', 'purchase')
-  const purchasedBefore = (count || 0) > 0
-  const rate = purchasedBefore ? settings.tokenPerUSDRepeatPurchase : settings.tokenPerUSDFirstPurchase
-  const tokensExpected = Math.round(amountUSD * rate)
-  const koraCharge = buildKoraTokenCharge(amountUSD)
-
-  const reference = `kora-token-${tokensExpected}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-
-  // *** FORCE production origin for Kora URLs – NEVER rely on request headers on Vercel ***
-  const origin = getApiOrigin(req) || 'https://globaldoctorplatform.vercel.app'
-
-  const requestedEmail = String(req.body.email || '').trim().toLowerCase()
-  let { data: patientProfile } = await supabase
-    .from('patients')
-    .select('id, email, name')
-    .eq('id', patientId)
-    .maybeSingle()
-  if (!patientProfile && requestedEmail) {
-    const lookup = await supabase
-      .from('patients')
-      .select('id, email, name')
-      .eq('email', requestedEmail)
-      .maybeSingle()
-    patientProfile = lookup.data || null
-  }
-  if (!patientProfile?.id) {
-    return res.status(404).json({
-      error: 'Patient profile was not saved on the medical server. Complete patient signup again after running the database repair SQL.',
+  if (amountUSD === null || !Number.isInteger(amountUSD)
+    || amountUSD < settings.patientMinimumDepositUSD || amountUSD > MAX_TOKEN_PURCHASE_USD) {
+    return res.status(400).json({
+      error: `Token purchases must be whole USD amounts from ${settings.patientMinimumDepositUSD} to ${MAX_TOKEN_PURCHASE_USD}`,
     })
   }
-  const savedPatientId = patientProfile.id
-  const patientEmail = buildKoraCustomerEmail(patientProfile.email || requestedEmail, savedPatientId)
-  const patientName = buildKoraCustomerName(patientProfile.name || req.body.name)
+  if (!KORA_SECRET_KEY) return res.status(503).json({ error: 'Token checkout is unavailable because Kora is not configured' })
 
+  const { data: patientProfile, error: patientError } = await supabase
+    .from('patients')
+    .select('id,email,name')
+    .eq('id', patientId)
+    .maybeSingle()
+  if (patientError) return res.status(503).json({ error: 'Patient payment profile could not be loaded' })
+  if (!patientProfile?.id) return res.status(404).json({ error: 'Patient profile not found' })
+
+  const purchaseCount = await supabase.from('token_transactions')
+    .select('id', { count: 'exact', head: true })
+    .eq('patient_id', patientId)
+    .eq('transaction_type', 'purchase')
+  if (purchaseCount.error) return res.status(503).json({ error: 'Token purchase pricing could not be verified' })
+  const purchasedBefore = (purchaseCount.count || 0) > 0
+  const rate = purchasedBefore ? settings.tokenPerUSDRepeatPurchase : settings.tokenPerUSDFirstPurchase
+  const tokensExpected = Math.round(amountUSD * rate)
+  if (!Number.isSafeInteger(tokensExpected) || tokensExpected <= 0) {
+    return res.status(503).json({ error: 'Token purchase pricing is not configured correctly' })
+  }
+
+  let koraCharge
+  try {
+    koraCharge = buildKoraTokenCharge(amountUSD)
+  } catch (error) {
+    return res.status(503).json({ error: error.message })
+  }
+  const reference = `kora-token-${tokensExpected}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`
+  const origin = getPublicAppUrl()
+  const patientEmail = buildKoraCustomerEmail(patientProfile.email, patientId)
+  const patientName = buildKoraCustomerName(patientProfile.name)
   const { error: paymentInsertError } = await insertPaymentRecord({
     id: reference,
-    patient_id: savedPatientId,
+    patient_id: patientId,
     doctor_id: 'system',
     amount: koraCharge.amount,
     currency: koraCharge.currency,
@@ -2697,9 +2818,10 @@ app.post('/api/patients/:patientId/tokens/purchase/initialize', async (req, res)
     status: 'pending',
     provider: 'kora',
     reference,
+    description: `Token purchase: ${tokensExpected} tokens`,
     metadata: {
       purpose: 'token_purchase',
-      patientId: savedPatientId,
+      patientId,
       tokensExpected,
       rate,
       amountUSD,
@@ -2707,108 +2829,100 @@ app.post('/api/patients/:patientId/tokens/purchase/initialize', async (req, res)
       koraCurrency: koraCharge.currency,
       exchangeRate: koraCharge.exchangeRate,
     },
-    created_at: new Date().toISOString()
+    created_at: new Date().toISOString(),
   })
-  if (paymentInsertError) return res.status(500).json({ error: `Could not create payment record: ${paymentInsertError.message}` })
-
-  if (!KORA_SECRET_KEY) {
-    return res.status(503).json({
-      error: 'Kora payment is not configured on the server. Add KORA_SECRET_KEY in production environment variables.',
-      reference, tokensExpected, rate,
-    })
-  }
+  if (paymentInsertError) return res.status(500).json({ error: 'Could not create the token payment record' })
 
   try {
-    const koraPayload = {
-      amount: Number(koraCharge.amount),
-      currency: String(koraCharge.currency || 'NGN').toUpperCase(),
-      reference,
-      redirect_url: `${origin}/payment-success?reference=${encodeURIComponent(reference)}`,
-      notification_url: `${origin}/api/webhooks/kora`,
-      narration: `GlobalDoc token purchase ${tokensExpected} tokens`,
-      customer: {
-        email: patientEmail,
-        name: patientName,
-      },
-      merchant_bears_cost: true,
-    }
     const { data: response } = await axios.post(
       `${KORA_BASE_URL}/merchant/api/v1/charges/initialize`,
-      koraPayload,
-      { headers: { Authorization: `Bearer ${KORA_SECRET_KEY}` }, timeout: KORA_HTTP_TIMEOUT_MS }
-    )
-
-    const checkoutUrl = extractKoraCheckoutUrl(response)
-    if (!checkoutUrl) {
-      return res.status(500).json({
-        error: 'Kora did not return a checkout URL',
-        details: response
-      })
-    }
-
-    return res.json({
-      reference, tokensExpected, rate,
-      checkout_url: checkoutUrl,
-      message: response?.message || 'Payment initialized'
-    })
-  } catch (error) {
-    const koraError = error.response?.data || error.message
-    console.error('Kora initialization error:', koraError)
-    return res.status(500).json({
-      error: 'Failed to initialize Kora payment',
-      details: getKoraErrorMessage(error),
-      provider: koraError,
-      kora: {
+      {
         amount: koraCharge.amount,
         currency: koraCharge.currency,
-        customerEmail: patientEmail,
-        origin,
-      }
-    })
+        reference,
+        redirect_url: `${origin}/payment-success?reference=${encodeURIComponent(reference)}`,
+        notification_url: `${origin}/api/webhooks/kora`,
+        narration: `GlobalDoc token purchase ${tokensExpected} tokens`,
+        customer: { email: patientEmail, name: patientName },
+        merchant_bears_cost: true,
+      },
+      { headers: { Authorization: `Bearer ${KORA_SECRET_KEY}` }, timeout: KORA_HTTP_TIMEOUT_MS },
+    )
+    const checkoutUrl = extractKoraCheckoutUrl(response)
+    if (!checkoutUrl) {
+      await supabase.from('payments').update({ status: 'failed' }).eq('id', reference)
+      return res.status(502).json({ error: 'Kora did not return a checkout URL' })
+    }
+    return res.json({ reference, amountUSD, koraAmount: koraCharge.amount, currency: koraCharge.currency, tokensExpected, rate, checkout_url: checkoutUrl })
+  } catch (error) {
+    await supabase.from('payments').update({ status: 'failed' }).eq('id', reference)
+    console.error('Kora token initialization failed:', getKoraErrorMessage(error))
+    return res.status(502).json({ error: 'Kora could not initialize the token payment' })
   }
 })
 
 app.get('/api/patients/:patientId/tokens/purchase/initialize', (_req, res) => {
-  res.status(405).json({
-    error: 'Payment initialization must be started from the Buy Tokens button, not opened directly in the browser.',
-    method: 'POST required',
-  })
+  return res.status(405).json({ error: 'Payment initialization requires POST' })
 })
 
-// ---------- SUBSCRIPTIONS ----------
 app.get('/api/patients/:patientId/subscription', async (req, res) => {
-  const { data } = await supabase.from('subscriptions').select('*').eq('patient_id', req.params.patientId).eq('status', 'active').maybeSingle()
-  res.json({ subscription: data || null })
+  const patientId = String(req.params.patientId || '')
+  if (!patientSessionIsValid(req, patientId)) return res.status(401).json({ error: 'A valid patient session is required' })
+  const now = new Date().toISOString()
+  const { data, error } = await supabase
+    .from('subscriptions')
+    .select('id,patient_id,plan,amount_usd,tokens_included,status,started_at,created_at,expires_at')
+    .eq('patient_id', patientId)
+    .eq('status', 'active')
+    .gt('expires_at', now)
+    .order('expires_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (error) return res.status(503).json({ error: 'Subscription status is temporarily unavailable. Apply the token-payment migration.' })
+  const subscription = data ? { ...data, expiresAt: data.expires_at } : null
+  return res.json({ subscription })
 })
 
-app.post('/api/subscriptions', async (req, res) => {
-  const { plan, patientId, price, tokensIncluded, email, name } = req.body
-  if (!plan || !patientId || !price || !tokensIncluded) return res.status(400).json({ error: 'Missing subscription details' })
+app.post('/api/subscriptions', distributedRateLimit('subscription-checkout', 4, 3600), async (req, res) => {
+  const patientId = String(req.body?.patientId || '')
+  const planName = String(req.body?.plan || '')
+  const plan = Object.hasOwn(TOKEN_SUBSCRIPTION_PLANS, planName) ? TOKEN_SUBSCRIPTION_PLANS[planName] : null
+  if (!patientId || !plan) return res.status(400).json({ error: 'Choose a supported subscription plan' })
+  if (!patientSessionIsValid(req, patientId)) return res.status(401).json({ error: 'A valid patient session is required' })
+  if (!KORA_SECRET_KEY) return res.status(503).json({ error: 'Subscription checkout is unavailable because Kora is not configured' })
 
-  const settings = await getServerSettings()
-  if (Number(price) < settings.minimumSubscriptionUSD) return res.status(400).json({ error: `Minimum subscription is $${settings.minimumSubscriptionUSD}` })
-
-  const { data: existing } = await supabase.from('subscriptions').select('id').eq('patient_id', patientId).eq('status', 'active').maybeSingle()
-  if (existing) return res.status(409).json({ error: 'Active subscription already exists' })
-
-  const { data: patientProfile } = await supabase
+  const { data: patientProfile, error: patientError } = await supabase
     .from('patients')
-    .select('id, email, name')
+    .select('id,email,name')
     .eq('id', patientId)
     .maybeSingle()
+  if (patientError) return res.status(503).json({ error: 'Patient payment profile could not be loaded' })
   if (!patientProfile?.id) return res.status(404).json({ error: 'Patient profile not found' })
 
-  const amountUSD = Math.round(Number(price))
-  const normalizedTokens = Math.round(Number(tokensIncluded))
-  const koraCharge = buildKoraTokenCharge(amountUSD)
-  const reference = `kora-sub-${plan}-${normalizedTokens}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-  const origin = getApiOrigin(req) || 'https://globaldoctorplatform.vercel.app'
-  const patientEmail = buildKoraCustomerEmail(patientProfile.email || email, patientProfile.id)
-  const patientName = buildKoraCustomerName(patientProfile.name || name)
+  const { data: existing, error: subscriptionError } = await supabase
+    .from('subscriptions')
+    .select('id')
+    .eq('patient_id', patientId)
+    .eq('status', 'active')
+    .gt('expires_at', new Date().toISOString())
+    .limit(1)
+    .maybeSingle()
+  if (subscriptionError) return res.status(503).json({ error: 'Subscription records are unavailable. Apply the token-payment migration.' })
+  if (existing) return res.status(409).json({ error: 'An active plan exists. You can renew after it expires.' })
 
+  let koraCharge
+  try {
+    koraCharge = buildKoraTokenCharge(plan.priceUSD)
+  } catch (error) {
+    return res.status(503).json({ error: error.message })
+  }
+  const reference = `kora-sub-${plan.plan}-${plan.tokensIncluded}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`
+  const origin = getPublicAppUrl()
+  const patientEmail = buildKoraCustomerEmail(patientProfile.email, patientId)
+  const patientName = buildKoraCustomerName(patientProfile.name)
   const { error: paymentInsertError } = await insertPaymentRecord({
     id: reference,
-    patient_id: patientProfile.id,
+    patient_id: patientId,
     doctor_id: 'system',
     amount: koraCharge.amount,
     currency: koraCharge.currency,
@@ -2818,82 +2932,77 @@ app.post('/api/subscriptions', async (req, res) => {
     provider: 'kora',
     payment_provider: 'kora',
     reference,
-    description: `GlobalDoc ${plan} subscription`,
+    description: `GlobalDoc prepaid ${plan.plan} plan`,
     metadata: {
       purpose: 'subscription',
-      patientId: patientProfile.id,
-      plan,
-      tokensIncluded: normalizedTokens,
-      amountUSD,
-      price: amountUSD,
+      patientId,
+      plan: plan.plan,
+      tokensIncluded: plan.tokensIncluded,
+      amountUSD: plan.priceUSD,
+      price: plan.priceUSD,
+      durationDays: plan.durationDays,
       koraAmount: koraCharge.amount,
       koraCurrency: koraCharge.currency,
       exchangeRate: koraCharge.exchangeRate,
     },
     created_at: new Date().toISOString(),
   })
-  if (paymentInsertError) return res.status(500).json({ error: `Could not create subscription payment: ${paymentInsertError.message}` })
-
-  if (!KORA_SECRET_KEY) {
-    return res.status(503).json({
-      error: 'Kora subscription payment is not configured on the server. Add KORA_SECRET_KEY in production environment variables.',
-      reference,
-      tokensExpected: normalizedTokens,
-      tokensIncluded: normalizedTokens,
-    })
-  }
+  if (paymentInsertError) return res.status(500).json({ error: 'Could not create the subscription payment record' })
 
   try {
-    const koraPayload = {
-      amount: Number(koraCharge.amount),
-      currency: String(koraCharge.currency || 'NGN').toUpperCase(),
-      reference,
-      redirect_url: `${origin}/payment-success?reference=${encodeURIComponent(reference)}`,
-      notification_url: `${origin}/api/webhooks/kora`,
-      narration: `GlobalDoc ${plan} subscription ${normalizedTokens} tokens`,
-      customer: { email: patientEmail, name: patientName },
-      merchant_bears_cost: true,
-    }
     const { data: response } = await axios.post(
       `${KORA_BASE_URL}/merchant/api/v1/charges/initialize`,
-      koraPayload,
-      { headers: { Authorization: `Bearer ${KORA_SECRET_KEY}` }, timeout: KORA_HTTP_TIMEOUT_MS }
+      {
+        amount: koraCharge.amount,
+        currency: koraCharge.currency,
+        reference,
+        redirect_url: `${origin}/payment-success?reference=${encodeURIComponent(reference)}`,
+        notification_url: `${origin}/api/webhooks/kora`,
+        narration: `GlobalDoc prepaid ${plan.plan} plan: ${plan.tokensIncluded} tokens`,
+        customer: { email: patientEmail, name: patientName },
+        merchant_bears_cost: true,
+      },
+      { headers: { Authorization: `Bearer ${KORA_SECRET_KEY}` }, timeout: KORA_HTTP_TIMEOUT_MS },
     )
     const checkoutUrl = extractKoraCheckoutUrl(response)
-    if (!checkoutUrl) return res.status(500).json({ error: 'Kora did not return a checkout URL', details: response })
+    if (!checkoutUrl) {
+      await supabase.from('payments').update({ status: 'failed' }).eq('id', reference)
+      return res.status(502).json({ error: 'Kora did not return a checkout URL' })
+    }
     return res.status(201).json({
       reference,
-      tokensExpected: normalizedTokens,
-      tokensIncluded: normalizedTokens,
+      plan: plan.plan,
+      amountUSD: plan.priceUSD,
+      koraAmount: koraCharge.amount,
+      currency: koraCharge.currency,
+      tokensExpected: plan.tokensIncluded,
+      tokensIncluded: plan.tokensIncluded,
+      durationDays: plan.durationDays,
       checkout_url: checkoutUrl,
-      message: response?.message || 'Subscription payment initialized',
     })
   } catch (error) {
-    const koraError = error.response?.data || error.message
-    console.error('Kora subscription initialization error:', koraError)
-    return res.status(500).json({
-      error: 'Failed to initialize Kora subscription payment',
-      details: getKoraErrorMessage(error),
-      provider: koraError,
-      kora: { amount: koraCharge.amount, currency: koraCharge.currency, customerEmail: patientEmail, origin },
-    })
+    await supabase.from('payments').update({ status: 'failed' }).eq('id', reference)
+    console.error('Kora subscription initialization failed:', getKoraErrorMessage(error))
+    return res.status(502).json({ error: 'Kora could not initialize the subscription payment' })
   }
-
-  const id = generateId('sub')
-  const subscription = {
-    id, patient_id: patientId, plan, price, tokens_included: tokensIncluded,
-    status: 'active', created_at: new Date().toISOString(),
-    expires_at: plan === 'monthly'
-      ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
-      : new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()
+})
+// ---------- DOCTOR PAYOUT DETAILS & WITHDRAWAL ----------
+app.patch('/api/doctors/:doctorId/contact-details', async (req, res) => {
+  const doctorId = String(req.params.doctorId || '')
+  if (!verifyActorSessionProof(getRequestSessionProof(req), 'doctor', doctorId)) {
+    return res.status(401).json({ error: 'A valid doctor session is required.' })
   }
-  await supabase.from('subscriptions').insert(subscription)
-  await creditPatientTokens(patientId, tokensIncluded, `Subscription: ${plan} – ${tokensIncluded} tokens`)
-
-  res.status(201).json({ subscription, message: 'Subscription activated' })
+  const phone = String(req.body?.phone || '').trim()
+  if (phone && !/^\+?[0-9\s().-]{7,24}$/.test(phone)) {
+    return res.status(400).json({ error: 'Enter a valid international phone number.' })
+  }
+  const normalized = phone || null
+  const { data, error } = await updateAdaptive('doctors', { phone: normalized, updated_at: new Date().toISOString() }, (query) => query.eq('id', doctorId))
+  if (error) return res.status(503).json({ error: 'Doctor phone number could not be saved.' })
+  await updateAdaptive('doctors_auth', { phone: normalized }, (query) => query.eq('id', doctorId))
+  return res.json({ doctor: sanitizeDoctorSession({ ...data, id: doctorId, phone: normalized }), message: 'Doctor contact number updated.' })
 })
 
-// ---------- DOCTOR PAYOUT DETAILS & WITHDRAWAL ----------
 app.patch('/api/doctors/:doctorId/payout-details', async (req, res) => {
   const { doctorId } = req.params
   const { payoutMethod, bankCode, bankAccount, currency, mobileMoneyOperator, mobileMoneyNumber } = req.body
@@ -3320,16 +3429,23 @@ app.patch('/api/admin/payouts/:payoutId/status', async (req, res) => {
 
 // ---------- SETTINGS ----------
 app.get('/api/settings', async (_req, res) => {
-  res.json({ settings: await getServerSettings() })
+  res.json({
+    settings: await getServerSettings(),
+    subscriptionPlans: TOKEN_SUBSCRIPTION_PLANS,
+    payment: { currency: KORA_CHARGE_CURRENCY, usdExchangeRate: KORA_USD_EXCHANGE_RATE },
+  })
 })
 
 app.patch('/api/admin/settings', async (req, res) => {
   if (!await isPlatformAdminRequest(req)) return res.status(401).json({ error: 'Unauthorized' })
   const updates = []
-  if (req.body?.minimumSubscriptionUSD !== undefined) {
-    const minimumSubscriptionUSD = Number(req.body.minimumSubscriptionUSD)
-    if (!Number.isFinite(minimumSubscriptionUSD) || minimumSubscriptionUSD < 1) return res.status(400).json({ error: 'Invalid minimum subscription value' })
-    updates.push({ key: 'minimumSubscriptionUSD', value: String(minimumSubscriptionUSD) })
+  const requestedMinimum = req.body?.patientMinimumDepositUSD ?? req.body?.minimumSubscriptionUSD
+  if (requestedMinimum !== undefined) {
+    const patientMinimumDepositUSD = Number(requestedMinimum)
+    if (!Number.isInteger(patientMinimumDepositUSD) || patientMinimumDepositUSD < 1 || patientMinimumDepositUSD > MAX_TOKEN_PURCHASE_USD) {
+      return res.status(400).json({ error: 'Minimum token purchase must be a whole USD amount from $1 to $10,000' })
+    }
+    updates.push({ key: 'patientMinimumDepositUSD', value: String(patientMinimumDepositUSD) })
   }
   if (req.body?.platformPaused !== undefined) {
     updates.push({ key: 'platformPaused', value: Boolean(req.body.platformPaused) ? 'true' : 'false' })
@@ -3701,6 +3817,7 @@ app.post('/api/appointments', async (req, res) => {
   try {
     const { doctorId, consultationType, notes, subscriptionType } = req.body
     patientId = req.body.patientId
+    if (!patientSessionIsValid(req, String(patientId || ''))) return res.status(401).json({ error: 'A valid patient session is required.' })
     const scheduledDate = req.body.scheduledDate || (req.body.date && req.body.time ? new Date(`${req.body.date}T${req.body.time}:00`).toISOString() : '')
     if (!patientId || !doctorId || !scheduledDate || !consultationType) return res.status(400).json({ error: 'Missing fields' })
     const scheduled = new Date(scheduledDate)
@@ -3823,10 +3940,19 @@ app.post('/api/appointments', async (req, res) => {
 })
 
 app.get('/api/appointments', async (req, res) => {
+  const actor = actorSessionFromRequest(req)
+  if (!actor) return res.status(401).json({ error: 'A valid signed session is required.' })
   let query = supabase.from('appointments').select('*')
-  if (req.query.patientId) query = query.eq('patient_id', req.query.patientId)
-  if (req.query.doctorId) query = query.eq('doctor_id', req.query.doctorId)
-  const { data } = await query
+  if (actor.actorType === 'patient') {
+    if (String(req.query.patientId || '') !== actor.actorId) return res.status(403).json({ error: 'Patients can only read their own appointments.' })
+    query = query.eq('patient_id', actor.actorId)
+  } else if (actor.actorType === 'doctor') {
+    if (req.query.doctorId && String(req.query.doctorId) !== actor.actorId) return res.status(403).json({ error: 'Doctors can only read their own appointments.' })
+    query = query.eq('doctor_id', actor.actorId)
+    if (req.query.patientId) query = query.eq('patient_id', String(req.query.patientId))
+  } else return res.status(403).json({ error: 'This account cannot read appointments.' })
+  const { data, error } = await query
+  if (error) return res.status(503).json({ error: 'Appointments could not be loaded.' })
   res.json({ appointments: data || [] })
 })
 
@@ -3834,14 +3960,23 @@ app.get('/api/appointments', async (req, res) => {
 app.get('/api/notifications', async (req, res) => {
   const { userId, userType } = req.query
   if (!userId || !userType) return res.status(400).json({ error: 'userId and userType required' })
-  const { data } = await supabase.from('notifications').select('*')
+  const actor = actorSessionFromRequest(req)
+  if (!actor || actor.actorId !== String(userId) || actor.actorType !== String(userType)) return res.status(401).json({ error: 'A valid signed account session is required.' })
+  const { data, error } = await supabase.from('notifications').select('*')
     .eq('user_id', userId).eq('user_type', userType)
     .order('created_at', { ascending: false })
+  if (error) return res.status(503).json({ error: 'Notifications could not be loaded.' })
   res.json({ notifications: data || [] })
 })
 
 app.patch('/api/notifications/:notificationId/read', async (req, res) => {
-  await supabase.from('notifications').update({ is_read: true, read_at: new Date().toISOString() }).eq('id', req.params.notificationId)
+  const actor = actorSessionFromRequest(req)
+  if (!actor) return res.status(401).json({ error: 'A valid signed account session is required.' })
+  const { data: notification, error: lookupError } = await supabase.from('notifications').select('id,user_id,user_type').eq('id', req.params.notificationId).maybeSingle()
+  if (lookupError) return res.status(503).json({ error: 'Notification access could not be verified.' })
+  if (!notification || String(notification.user_id) !== actor.actorId || String(notification.user_type) !== actor.actorType) return res.status(404).json({ error: 'Notification not found.' })
+  const { error } = await supabase.from('notifications').update({ is_read: true, read_at: new Date().toISOString() }).eq('id', notification.id)
+  if (error) return res.status(503).json({ error: 'Notification could not be updated.' })
   res.json({ message: 'Marked as read' })
 })
 
@@ -3924,60 +4059,242 @@ async function processDueAppointmentEmailReminders(req, res) {
   })
 }
 
-app.get('/api/notifications/process-email-reminders', processDueAppointmentEmailReminders)
-app.post('/api/notifications/process-email-reminders', processDueAppointmentEmailReminders)
+function requireCronAuthorization(req, res, next) {
+  const expected = String(process.env.CRON_SECRET || '').trim()
+  const provided = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim()
+  if (!expected) return res.status(503).json({ error: 'Scheduled reminder processing is not configured' })
+  const expectedBuffer = Buffer.from(expected)
+  const providedBuffer = Buffer.from(provided)
+  if (expectedBuffer.length !== providedBuffer.length || !crypto.timingSafeEqual(expectedBuffer, providedBuffer)) {
+    return res.status(401).json({ error: 'A valid scheduler credential is required' })
+  }
+  return next()
+}
+
+app.get('/api/notifications/process-email-reminders', requireCronAuthorization, processDueAppointmentEmailReminders)
+app.post('/api/notifications/process-email-reminders', requireCronAuthorization, processDueAppointmentEmailReminders)
 
 // ---------- CHAT ----------
-app.post('/api/chat/messages', async (req, res) => {
-  const { consultationId, senderId, senderType, recipientId, recipientType, messageType, messageContent } = req.body
-  if (!senderId || !senderType || !recipientId || !recipientType || !messageContent) {
-    return res.status(400).json({ error: 'Missing chat message fields' })
+async function findConsultationRoom(roomId) {
+  const consultationResult = await withTimeout(
+    supabase.from('consultations_ng').select('id,patient_id,doctor_id,facility_id,status').eq('id', roomId).maybeSingle(),
+    4000,
+    { data: null, error: new Error('Consultation lookup timed out') }
+  )
+  if (consultationResult.error) return { room: null, error: consultationResult.error }
+  if (consultationResult.data) return { room: consultationResult.data, error: null }
+
+  const appointmentResult = await withTimeout(
+    supabase.from('appointments').select('id,patient_id,doctor_id,status').eq('id', roomId).maybeSingle(),
+    4000,
+    { data: null, error: new Error('Appointment lookup timed out') }
+  )
+  return { room: appointmentResult.data || null, error: appointmentResult.error || null }
+}
+
+function actorBelongsToConsultation(req, room, actorId, actorType) {
+  if (!room || !actorId || !verifyActorSessionProof(getRequestSessionProof(req), actorType, actorId)) return false
+  if (actorType === 'patient') return String(room.patient_id || '') === String(actorId)
+  if (actorType === 'doctor') return String(room.doctor_id || '') === String(actorId)
+  if (actorType === 'facility') return String(room.facility_id || '') === String(actorId)
+  return false
+}
+
+async function authorizeChatRoom(req, roomId, patientId, doctorId, actorId, actorType) {
+  if (!roomId || !patientId || !doctorId || !actorId || !['patient', 'doctor'].includes(actorType)) {
+    return { status: 400, error: 'A consultation, patient, doctor and signed-in participant are required' }
   }
-  const id = generateId('msg')
+  const { room, error } = await findConsultationRoom(String(roomId))
+  if (error) return { status: 503, error: 'Consultation access could not be verified' }
+  if (!room) return { status: 404, error: 'Consultation not found' }
+  if (String(room.patient_id || '') !== String(patientId) || String(room.doctor_id || '') !== String(doctorId)) {
+    return { status: 403, error: 'The requested patient and doctor are not participants in this consultation' }
+  }
+  if (!actorBelongsToConsultation(req, room, actorId, actorType)) {
+    return { status: 403, error: 'A valid consultation participant session is required' }
+  }
+  return { room, status: 200 }
+}
+
+const CHAT_AUDIO_BUCKET = String(process.env.CONSULTATION_AUDIO_BUCKET || 'consultation-audio').trim()
+const CHAT_AUDIO_MAX_BYTES = 4 * 1024 * 1024
+const CHAT_AUDIO_MIME_TYPES = new Set(['audio/webm', 'audio/ogg', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/x-wav'])
+const CHAT_AUDIO_EXTENSIONS = {
+  'audio/webm': 'webm',
+  'audio/ogg': 'ogg',
+  'audio/mp4': 'm4a',
+  'audio/mpeg': 'mp3',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+}
+
+async function ensurePrivateChatAudioBucket() {
+  const current = await supabase.storage.getBucket(CHAT_AUDIO_BUCKET)
+  if (!current.error && current.data?.public) throw new Error('Consultation audio bucket must be private')
+  if (!current.error && current.data) return
+  const created = await supabase.storage.createBucket(CHAT_AUDIO_BUCKET, {
+    public: false,
+    fileSizeLimit: CHAT_AUDIO_MAX_BYTES,
+    allowedMimeTypes: [...CHAT_AUDIO_MIME_TYPES],
+  })
+  if (created.error && !/already exists|duplicate/i.test(created.error.message || '')) {
+    throw new Error(`Consultation audio storage is unavailable: ${created.error.message}`)
+  }
+  const verified = await supabase.storage.getBucket(CHAT_AUDIO_BUCKET)
+  if (verified.error || !verified.data || verified.data.public) throw new Error('Consultation audio bucket could not be verified as private')
+}
+
+app.post('/api/chat/messages', async (req, res) => {
+  const { consultationId, patientId, doctorId, senderId, senderType, recipientId, recipientType, messageType, messageContent } = req.body || {}
+  const access = await authorizeChatRoom(req, consultationId, patientId, doctorId, senderId, senderType)
+  if (!access.room) return res.status(access.status).json({ error: access.error })
+  const expectedRecipientId = senderType === 'patient' ? doctorId : patientId
+  const expectedRecipientType = senderType === 'patient' ? 'doctor' : 'patient'
+  if (String(recipientId || '') !== String(expectedRecipientId) || recipientType !== expectedRecipientType) {
+    return res.status(403).json({ error: 'Chat recipient does not match the consultation participant' })
+  }
+  if (messageType !== 'text' || !String(messageContent || '').trim() || String(messageContent).length > 10000) {
+    return res.status(400).json({ error: 'Text messages must contain 1 to 10000 characters' })
+  }
   const message = {
-    id, consultation_id: consultationId || null, sender_id: senderId, sender_type: senderType,
-    recipient_id: recipientId, recipient_type: recipientType,
-    message_type: messageType || 'text', message_content: messageContent,
-    is_read: false, created_at: new Date().toISOString()
+    id: generateId('msg'),
+    consultation_id: String(consultationId),
+    sender_id: String(senderId),
+    sender_type: senderType,
+    recipient_id: String(recipientId),
+    recipient_type: recipientType,
+    message_type: 'text',
+    message_content: String(messageContent).trim(),
+    is_read: false,
+    created_at: new Date().toISOString(),
   }
   const insert = await insertAdaptive('chat_messages', message)
   if (insert.error) return res.status(500).json({ error: insert.error.message })
   res.status(201).json({ chatMessage: message, message: 'Sent' })
 })
 
+app.post('/api/chat/audio', async (req, res) => {
+  const { consultationId, patientId, doctorId, senderId, senderType, recipientId, recipientType, mimeType, audioBase64, durationSeconds } = req.body || {}
+  const access = await authorizeChatRoom(req, consultationId, patientId, doctorId, senderId, senderType)
+  if (!access.room) return res.status(access.status).json({ error: access.error })
+  const expectedRecipientId = senderType === 'patient' ? doctorId : patientId
+  const expectedRecipientType = senderType === 'patient' ? 'doctor' : 'patient'
+  if (String(recipientId || '') !== String(expectedRecipientId) || recipientType !== expectedRecipientType) {
+    return res.status(403).json({ error: 'Audio recipient does not match the consultation participant' })
+  }
+  const normalizedMimeType = String(mimeType || '').split(';')[0].trim().toLowerCase()
+  if (!CHAT_AUDIO_MIME_TYPES.has(normalizedMimeType)) return res.status(415).json({ error: 'This audio format is not supported' })
+  if (typeof audioBase64 !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(audioBase64)) {
+    return res.status(400).json({ error: 'Audio data is invalid' })
+  }
+  const audioBuffer = Buffer.from(audioBase64, 'base64')
+  const duration = Number(durationSeconds)
+  if (!audioBuffer.length || audioBuffer.length > CHAT_AUDIO_MAX_BYTES) {
+    return res.status(413).json({ error: 'Voice notes must be smaller than 4 MB' })
+  }
+  if (!Number.isFinite(duration) || duration <= 0 || duration > 180) {
+    return res.status(400).json({ error: 'Voice notes must be between 1 second and 3 minutes' })
+  }
+
+  const messageId = generateId('audio')
+  const safeRoomId = String(consultationId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120)
+  const extension = CHAT_AUDIO_EXTENSIONS[normalizedMimeType]
+  const attachmentPath = `${safeRoomId}/${messageId}.${extension}`
+  try {
+    await ensurePrivateChatAudioBucket()
+    const upload = await supabase.storage.from(CHAT_AUDIO_BUCKET).upload(attachmentPath, audioBuffer, {
+      contentType: normalizedMimeType,
+      upsert: false,
+    })
+    if (upload.error) return res.status(502).json({ error: `Voice note upload failed: ${upload.error.message}` })
+    const message = {
+      id: messageId,
+      consultation_id: String(consultationId),
+      sender_id: String(senderId),
+      sender_type: senderType,
+      recipient_id: String(recipientId),
+      recipient_type: recipientType,
+      message_type: 'audio',
+      message_content: 'Voice note',
+      attachment_path: attachmentPath,
+      attachment_mime_type: normalizedMimeType,
+      attachment_size_bytes: audioBuffer.length,
+      duration_seconds: Math.round(duration),
+      is_read: false,
+      created_at: new Date().toISOString(),
+    }
+    const insert = await supabase.from('chat_messages').insert(message).select('*').single()
+    if (insert.error) {
+      await supabase.storage.from(CHAT_AUDIO_BUCKET).remove([attachmentPath])
+      return res.status(500).json({ error: insert.error.message, migrationRequired: 'Run server/consultation-chat-audio.sql' })
+    }
+    res.status(201).json({
+      chatMessage: insert.data,
+      message: 'Voice note sent',
+    })
+  } catch (error) {
+    res.status(503).json({ error: error.message || 'Consultation audio storage is unavailable' })
+  }
+})
+
+app.get('/api/chat/audio/:messageId', async (req, res) => {
+  const { consultationId, patientId, doctorId, actorId, actorType } = req.query
+  const access = await authorizeChatRoom(req, consultationId, patientId, doctorId, actorId, actorType)
+  if (!access.room) return res.status(access.status).json({ error: access.error })
+  const { data: message, error } = await supabase
+    .from('chat_messages')
+    .select('id, message_type, attachment_path')
+    .eq('id', String(req.params.messageId))
+    .eq('consultation_id', String(consultationId))
+    .maybeSingle()
+  if (error) return res.status(500).json({ error: 'Voice note could not be loaded' })
+  if (!message || message.message_type !== 'audio' || !message.attachment_path) {
+    return res.status(404).json({ error: 'Voice note not found in this consultation' })
+  }
+  const signed = await supabase.storage.from(CHAT_AUDIO_BUCKET).createSignedUrl(message.attachment_path, 15 * 60)
+  if (signed.error || !signed.data?.signedUrl) return res.status(503).json({ error: 'Voice note playback is temporarily unavailable' })
+  return res.json({ audioUrl: signed.data.signedUrl, expiresInSeconds: 15 * 60 })
+})
+
 app.get('/api/chat/messages', async (req, res) => {
-  const { consultationId, patientId, doctorId } = req.query
-  if (!consultationId && (!patientId || !doctorId)) {
-    return res.status(400).json({ error: 'consultationId or patientId and doctorId required' })
-  }
-  let query = supabase.from('chat_messages').select('*')
-  if (patientId && doctorId) {
-    query = query.or(`and(sender_id.eq.${patientId},recipient_id.eq.${doctorId}),and(sender_id.eq.${doctorId},recipient_id.eq.${patientId})`)
-  } else {
-    query = query.eq('consultation_id', consultationId)
-  }
+  const { consultationId, patientId, doctorId, actorId, actorType } = req.query
+  const access = await authorizeChatRoom(req, consultationId, patientId, doctorId, actorId, actorType)
+  if (!access.room) return res.status(access.status).json({ error: access.error })
+  let query = supabase.from('chat_messages').select('*').eq('consultation_id', String(consultationId))
   const { data, error } = await query.order('created_at', { ascending: false }).limit(100)
   if (error) return res.status(500).json({ error: error.message })
   res.json({ messages: (data || []).slice().reverse() })
 })
 
 app.get('/api/patients/:patientId/clinical-notes', async (req, res) => {
+  const actor = actorSessionFromRequest(req)
+  if (!actor || actor.actorType !== 'doctor') return res.status(401).json({ error: 'A valid signed doctor session is required.' })
   const patient = await findPatientByIdentifier(req.params.patientId)
   if (!patient) return res.status(404).json({ error: 'Patient not found' })
-  const { doctorId } = req.query
-  let query = supabase.from('patient_clinical_notes').select('*').eq('patient_id', patient.id)
-  if (doctorId) query = query.eq('doctor_id', doctorId)
+  if (!await doctorHasPatientRelationship(supabase, actor.actorId, patient.id)) return res.status(403).json({ error: 'This patient is not linked to your clinical records.' })
+  let query = supabase.from('patient_clinical_notes').select('*').eq('patient_id', patient.id).eq('doctor_id', actor.actorId)
   const { data, error } = await query.order('created_at', { ascending: false }).limit(100)
   if (error) return res.status(500).json({ error: error.message })
   res.json({ notes: data || [] })
 })
 
 app.post('/api/patients/:patientId/clinical-notes', async (req, res) => {
+  const actor = actorSessionFromRequest(req)
+  if (!actor || actor.actorType !== 'doctor') return res.status(401).json({ error: 'A valid signed doctor session is required.' })
   const patient = await findPatientByIdentifier(req.params.patientId)
   if (!patient) return res.status(404).json({ error: 'Patient not found' })
   const { doctorId, consultationId, diagnosis, plan, followUp, visibility } = req.body || {}
-  if (!doctorId || !diagnosis || !plan) {
+  if (!doctorId || String(doctorId) !== actor.actorId || !diagnosis || !plan) {
     return res.status(400).json({ error: 'doctorId, diagnosis, and plan are required' })
+  }
+  if (consultationId) {
+    const { room, error } = await findConsultationRoom(String(consultationId))
+    if (error) return res.status(503).json({ error: 'Consultation access could not be verified.' })
+    if (!room || String(room.patient_id || '') !== String(patient.id) || String(room.doctor_id || '') !== actor.actorId) {
+      return res.status(403).json({ error: 'This consultation does not match the patient and doctor.' })
+    }
+  } else if (!await doctorHasPatientRelationship(supabase, actor.actorId, patient.id)) {
+    return res.status(403).json({ error: 'This patient is not linked to your clinical records.' })
   }
   const note = {
     id: generateId('note'),
@@ -3996,74 +4313,31 @@ app.post('/api/patients/:patientId/clinical-notes', async (req, res) => {
   res.status(201).json({ note, message: 'Clinical note saved' })
 })
 
-app.post('/api/video-signal', async (req, res) => {
-  const { roomId, senderId, senderType, type, payload } = req.body || {}
-  if (!roomId || !senderId || !type || !payload) {
-    return res.status(400).json({ error: 'roomId, senderId, type, and payload are required' })
-  }
-
-  const message = {
-    id: generateId('sig'),
-    seq: Date.now() * 1000 + (++videoSignalSeq % 1000),
-    room_id: String(roomId),
-    sender_id: String(senderId),
-    sender_type: senderType || 'user',
-    type: String(type),
-    payload,
-    created_at: new Date().toISOString(),
-  }
-  const insert = await withTimeout(
-    supabase.from('video_signals').insert(message),
-    3000,
-    { error: new Error('video signal insert timeout') }
-  )
-  if (insert.error) {
-    rememberFallbackVideoSignal(message)
-    return res.status(201).json({
-      signal: message,
-      fallback: true,
-      warning: `Video signaling database unavailable: ${insert.error.message}`,
-      message: 'Signal sent with temporary fallback',
-    })
-  }
-  rememberFallbackVideoSignal(message)
-  res.status(201).json({ signal: message, message: 'Signal sent' })
-})
-
-app.get('/api/video-signal', async (req, res) => {
-  const roomId = String(req.query.roomId || '').trim()
-  const senderId = String(req.query.senderId || '').trim()
-  const type = String(req.query.type || '').trim()
-  const since = Number(req.query.since || 0)
-  if (!roomId || !senderId) return res.status(400).json({ error: 'roomId and senderId are required' })
-
-  let query = supabase
-    .from('video_signals')
-    .select('*')
-    .eq('room_id', roomId)
-    .neq('sender_id', senderId)
-    .gt('seq', since)
-    .order('seq', { ascending: true })
-    .limit(100)
-  if (type) query = query.eq('type', type)
-  const { data, error } = await withTimeout(query, 2500, { data: null, error: new Error('video signal query timeout') })
-  if (error) {
-    return res.json({
-      signals: readFallbackVideoSignals({ roomId, senderId, type, since }),
-      fallback: true,
-      warning: `Video signaling database unavailable: ${error.message}`,
-    })
-  }
-  const signals = (data || []).sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0)).slice(-100)
-  res.json({ signals })
-})
+registerVideoSignalRoutes(app, { supabase, generateId, findConsultationRoom, actorBelongsToConsultation, withTimeout })
 
 app.get('/api/prescriptions', async (req, res) => {
+  const actor = actorSessionFromRequest(req)
+  if (!actor) return res.status(401).json({ error: 'A valid signed session is required.' })
   const { patientId, doctorId, facilityId, consultationId } = req.query
   let query = supabase.from('prescriptions').select('*').order('issued_at', { ascending: false })
-  if (patientId) query = query.eq('patient_id', patientId)
-  if (doctorId) query = query.eq('doctor_id', doctorId)
-  if (facilityId) query = query.eq('facility_id', facilityId)
+  if (actor.actorType === 'patient') {
+    if (!patientId || String(patientId) !== actor.actorId) return res.status(403).json({ error: 'Patients can only read their own prescriptions.' })
+    query = query.eq('patient_id', actor.actorId)
+  } else if (actor.actorType === 'doctor') {
+    if (doctorId && String(doctorId) !== actor.actorId) return res.status(403).json({ error: 'Doctors can only read their own prescriptions.' })
+    query = query.eq('doctor_id', actor.actorId)
+    if (patientId && !await doctorHasPatientRelationship(supabase, actor.actorId, patientId)) return res.status(403).json({ error: 'This patient is not linked to your clinical records.' })
+    if (patientId) query = query.eq('patient_id', patientId)
+  } else if (actor.actorType === 'facility') {
+    if (!facilityId || String(facilityId) !== actor.actorId) return res.status(403).json({ error: 'Facilities can only read their own prescriptions.' })
+    query = query.eq('facility_id', actor.actorId)
+    if (patientId) {
+      const scopedPatient = await supabase.from('patients').select('id').eq('id', patientId).eq('facility_id', actor.actorId).maybeSingle()
+      if (scopedPatient.error) return res.status(503).json({ error: 'Facility patient access could not be verified.' })
+      if (!scopedPatient.data) return res.status(404).json({ error: 'Patient not found for this facility.' })
+      query = query.eq('patient_id', patientId)
+    }
+  } else return res.status(403).json({ error: 'This account cannot read prescriptions.' })
   if (consultationId) query = query.eq('consultation_id', consultationId)
   const { data, error } = await query.limit(100)
   if (error) return res.status(500).json({ error: error.message })
@@ -4071,6 +4345,8 @@ app.get('/api/prescriptions', async (req, res) => {
 })
 
 app.post('/api/prescriptions', async (req, res) => {
+  const actor = actorSessionFromRequest(req)
+  if (!actor || actor.actorType !== 'doctor') return res.status(401).json({ error: 'A valid signed doctor session is required.' })
   const {
     consultationId,
     patientId,
@@ -4084,9 +4360,16 @@ app.post('/api/prescriptions', async (req, res) => {
     notes,
   } = req.body || {}
 
-  if (!consultationId || !patientId || !doctorId || !medications) {
+  if (!consultationId || !patientId || !doctorId || String(doctorId) !== actor.actorId || !medications) {
     return res.status(400).json({ error: 'consultationId, patientId, doctorId, and medications are required' })
   }
+
+  const { room, error: consultationError } = await findConsultationRoom(String(consultationId))
+  if (consultationError) return res.status(503).json({ error: 'Consultation access could not be verified.' })
+  if (!room || String(room.patient_id || '') !== String(patientId) || String(room.doctor_id || '') !== actor.actorId) {
+    return res.status(403).json({ error: 'This consultation does not match the patient and doctor.' })
+  }
+  if (facilityId && String(room.facility_id || '') !== String(facilityId)) return res.status(403).json({ error: 'This consultation belongs to a different facility.' })
 
   const [{ data: doctorRow }, patientRecord] = await Promise.all([
     supabase
@@ -4096,11 +4379,11 @@ app.post('/api/prescriptions', async (req, res) => {
       .maybeSingle(),
     findPatientByIdentifier(patientId),
   ])
-  const signatureDataUrl = doctorSignatureDataUrl || doctorRow?.signature_data_url || null
+  const signatureDataUrl = doctorRow?.signature_data_url || null
   const resolvedPatientId = patientRecord?.id || patientId
-  const resolvedPatientName = patientName || patientRecord?.name || 'Patient'
-  const resolvedDoctorName = doctorName || doctorRow?.name || 'Doctor'
-  const resolvedDoctorLicenseNumber = doctorLicenseNumber || doctorRow?.license_number || null
+  const resolvedPatientName = patientRecord?.name || 'Patient'
+  const resolvedDoctorName = doctorRow?.name || 'Doctor'
+  const resolvedDoctorLicenseNumber = doctorRow?.license_number || null
 
   const row = {
     id: generateId('rx'),
@@ -4111,7 +4394,7 @@ app.post('/api/prescriptions', async (req, res) => {
     doctor_name: resolvedDoctorName,
     doctor_license_number: resolvedDoctorLicenseNumber,
     doctor_signature_data_url: signatureDataUrl,
-    facility_id: facilityId || null,
+    facility_id: room.facility_id || null,
     company_name: 'GlobalDoc',
     logo_text: 'GD',
     medications,
@@ -4157,26 +4440,50 @@ app.post('/api/prescriptions', async (req, res) => {
 
 // ---------- PATIENT FILES ----------
 app.post('/api/patients/files/upload', async (req, res) => {
-  const { patientId, name, mimeType, size, contentBase64 } = req.body
-  if (!patientId || !name || !mimeType || !size || !contentBase64) return res.status(400).json({ error: 'Missing data' })
+  const { patientId, name, mimeType, size, contentBase64 } = req.body || {}
+  const access = await authorizePatientRecordActor(req, patientId)
+  if (!access.ok) return res.status(access.status).json({ error: access.error })
+  if (access.actorType !== 'patient') return res.status(403).json({ error: 'Only the patient can upload files to their record.' })
+  const byteSize = Number(size)
+  const encodedContent = String(contentBase64 || '')
+  if (!patientId || !String(name || '').trim() || !String(mimeType || '').trim() || !Number.isFinite(byteSize) || byteSize < 1 || byteSize > 10 * 1024 * 1024 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encodedContent)) {
+    return res.status(400).json({ error: 'File name, type, content and a size from 1 byte to 10 MB are required.' })
+  }
+  const decodedSize = Buffer.from(encodedContent, 'base64').length
+  if (decodedSize !== byteSize || decodedSize > 10 * 1024 * 1024) return res.status(400).json({ error: 'Encoded file content does not match the declared file size.' })
   const id = generateId('file')
-  await supabase.from('patient_files').insert({
-    id, patient_id: patientId, name, mime_type: mimeType, size, content_base64: contentBase64, created_at: new Date().toISOString()
+  const { error } = await supabase.from('patient_files').insert({
+    id, patient_id: patientId, name: String(name).slice(0, 255), mime_type: String(mimeType).slice(0, 160), size: byteSize, content_base64: encodedContent, created_at: new Date().toISOString()
   })
+  if (error) return res.status(503).json({ error: 'Patient file could not be stored.' })
   res.status(201).json({ file: { id, name, mimeType, size }, message: 'File uploaded' })
 })
 
 app.get('/api/patients/files', async (req, res) => {
   const { patientId } = req.query
   if (!patientId) return res.status(400).json({ error: 'patientId required' })
-  const { data } = await supabase.from('patient_files').select('*').eq('patient_id', patientId)
-  res.json({ files: data || [] })
+  const access = await authorizePatientRecordActor(req, patientId)
+  if (!access.ok) return res.status(access.status).json({ error: access.error })
+  const { data, error } = await supabase.from('patient_files').select('id,patient_id,name,file_name,file_type,mime_type,size,file_size,created_at').eq('patient_id', patientId)
+  if (error) return res.status(503).json({ error: 'Patient files could not be loaded.' })
+  res.json({ files: (data || []).map((file) => ({
+    id: file.id,
+    patient_id: file.patient_id,
+    name: file.name || file.file_name || 'Patient file',
+    mimeType: file.mime_type || file.file_type || '',
+    size: Number(file.size ?? file.file_size ?? 0),
+    createdAt: file.created_at || file.uploaded_at || null,
+  })) })
 })
 
 app.get('/api/patients/files/:fileId/download', async (req, res) => {
   const { patientId } = req.query
   const { fileId } = req.params
-  const { data: file } = await supabase.from('patient_files').select('*').eq('id', fileId).eq('patient_id', patientId).maybeSingle()
+  if (!patientId) return res.status(400).json({ error: 'patientId required' })
+  const access = await authorizePatientRecordActor(req, patientId)
+  if (!access.ok) return res.status(access.status).json({ error: access.error })
+  const { data: file, error } = await supabase.from('patient_files').select('*').eq('id', fileId).eq('patient_id', patientId).maybeSingle()
+  if (error) return res.status(503).json({ error: 'Patient file could not be loaded.' })
   if (!file) return res.status(404).json({ error: 'File not found' })
   res.json({ id: file.id, name: file.name, mimeType: file.mime_type, contentBase64: file.content_base64 })
 })
@@ -4238,12 +4545,14 @@ app.get('/api/specialties', (_req, res) => {
 })
 
 app.get('/api/tokens/balance/:patientId', async (req, res) => {
+  if (!patientSessionIsValid(req, String(req.params.patientId || ''))) return res.status(401).json({ error: 'A valid patient session is required.' })
   const balance = await getPatientTokenBalance(req.params.patientId)
   res.json({ balance, tokens: balance })
 })
 
 app.post('/api/tokens/deduct', async (req, res) => {
   const patientId = req.body?.patientId || req.body?.userId
+  if (!patientId || !patientSessionIsValid(req, String(patientId))) return res.status(401).json({ error: 'A valid patient session is required.' })
   const amount = Math.max(0, Math.round(Number(req.body?.amount || 0)))
   if (!patientId || amount <= 0) return res.status(400).json({ error: 'patientId and valid amount required' })
   const ok = await deductPatientTokens(patientId, amount)
@@ -4370,6 +4679,7 @@ app.post('/api/admin/doctors', async (req, res) => {
     email: payload.email,
     password: payload.password,
     name: payload.name,
+    phone: payload.phone || null,
     specialty: payload.specialty,
     location: payload.location,
     license_number: payload.licenseNumber,
@@ -4387,7 +4697,7 @@ app.post('/api/admin/doctors', async (req, res) => {
   const profileId = String(insertedAuthRow.id)
 
   const doctor = {
-    id: profileId, name: payload.name, specialty: payload.specialty, location: payload.location, languages: payload.languages,
+    id: profileId, name: payload.name, phone: payload.phone || null, specialty: payload.specialty, location: payload.location, languages: payload.languages,
     rating: 0, rating_count: 0, availability: 'Available upon request', verified: true, is_online: false,
     fee: payload.consultationFee, consultation_fee: payload.consultationFee,
     price: buildDoctorConsultationPrice(payload.specialty, payload.consultationFee),
@@ -4436,6 +4746,7 @@ app.patch('/api/admin/doctors/:doctorId', async (req, res) => {
   }
   const authUpdates = {
     name: payload.name,
+    phone: payload.phone || null,
     specialty: payload.specialty,
     location: payload.location,
     license_number: payload.licenseNumber,
@@ -4448,6 +4759,7 @@ app.patch('/api/admin/doctors/:doctorId', async (req, res) => {
   if (payload.profilePhotoUrl) authUpdates.profile_photo_url = payload.profilePhotoUrl
   const profileUpdates = {
     name: payload.name,
+    phone: payload.phone || null,
     specialty: payload.specialty,
     location: payload.location,
     languages: payload.languages,
@@ -5141,6 +5453,8 @@ app.get('/api/admin/patients/:patientId', async (req, res) => {
 
 // ---------- PATIENT RECORD AGGREGATION ----------
 app.get('/api/patients/:patientId/record', async (req, res) => {
+  const access = await authorizePatientRecordActor(req, req.params.patientId)
+  if (!access.ok) return res.status(access.status).json({ error: access.error })
   const patient = await findPatientByIdentifier(req.params.patientId)
   if (!patient) return res.status(404).json({ error: 'Patient not found' })
   const patientId = patient.id
@@ -5179,13 +5493,13 @@ app.get('/api/patients/:patientId/record', async (req, res) => {
 
 app.get('/api/facilities/:facilityId/patients', async (req, res) => {
   const { facilityId } = req.params
-  const pin = String(req.query.pin || '').trim()
+  if (!hasFacilitySessionProof(req, facilityId)) return res.status(401).json({ error: 'A valid signed facility session is required.' })
   const search = String(req.query.search || '').trim()
   const limit = Math.min(50, Math.max(1, Number(req.query.limit || 10)))
   const offset = Math.max(0, Number(req.query.offset || 0))
 
   const facility = await getFacilityById(facilityId)
-  if (!facility || facility.pin !== pin) return res.status(401).json({ error: 'Invalid facility credentials' })
+  if (!facility) return res.status(404).json({ error: 'Facility not found' })
   if (facility.is_active === false) return res.status(403).json({ error: facility.suspension_reason || 'This facility is paused by platform admin pending review.' })
 
   let query = supabase
@@ -5212,18 +5526,13 @@ app.get('/api/facilities/:facilityId/patients', async (req, res) => {
 
 app.get('/api/facilities/:facilityId/patients/:patientId/record', async (req, res) => {
   const { facilityId, patientId } = req.params
-  const pin = String(req.query.pin || '').trim()
+  if (!hasFacilitySessionProof(req, facilityId)) return res.status(401).json({ error: 'A valid signed facility session is required.' })
   const facility = await getFacilityById(facilityId)
-  if (!facility || facility.pin !== pin) return res.status(401).json({ error: 'Invalid facility credentials' })
+  if (!facility) return res.status(404).json({ error: 'Facility not found' })
+  if (facility.is_active === false) return res.status(403).json({ error: facility.suspension_reason || 'This facility is paused by platform admin pending review.' })
 
   const patient = await findPatientByIdentifier(patientId)
-  if (!patient) return res.status(404).json({ error: 'Patient not found' })
-  if (patient.facility_id && String(patient.facility_id) !== String(facilityId)) {
-    return res.status(404).json({ error: 'Patient not found for this facility' })
-  }
-  if (!patient.facility_id) {
-    await supabase.from('patients').update({ facility_id: facilityId, facility_type: facility.type, registered_via: patient.registered_via || 'facility' }).eq('id', patient.id)
-  }
+  if (!patient || String(patient.facility_id || '') !== String(facilityId)) return res.status(404).json({ error: 'Patient not found for this facility' })
 
   const patientIdResolved = patient.id
   const [tokens, files, appointments, consultations, labOrders, labPayments, facilityReferrals, specialtyReferrals, vitals, vitalRequests, reviews, prescriptions, clinicalNotes] = await Promise.all([
@@ -5260,9 +5569,10 @@ app.get('/api/facilities/:facilityId/patients/:patientId/record', async (req, re
 
 app.get('/api/facilities/:facilityId/stats', async (req, res) => {
   const { facilityId } = req.params
-  const pin = String(req.query.pin || '').trim()
+  if (!hasFacilitySessionProof(req, facilityId)) return res.status(401).json({ error: 'A valid signed facility session is required.' })
   const facility = await getFacilityById(facilityId)
-  if (!facility || facility.pin !== pin) return res.status(401).json({ error: 'Invalid facility credentials' })
+  if (!facility) return res.status(404).json({ error: 'Facility not found' })
+  if (facility.is_active === false) return res.status(403).json({ error: facility.suspension_reason || 'This facility is paused by platform admin pending review.' })
 
   const now = new Date()
   const startOfDay = new Date(now)
@@ -5295,9 +5605,10 @@ app.get('/api/facilities/:facilityId/stats', async (req, res) => {
 
 app.patch('/api/facilities/:facilityId/patients/:patientId', async (req, res) => {
   const { facilityId, patientId } = req.params
-  const pin = String(req.body?.pin || req.query.pin || '').trim()
+  if (!hasFacilitySessionProof(req, facilityId)) return res.status(401).json({ error: 'A valid signed facility session is required.' })
   const facility = await getFacilityById(facilityId)
-  if (!facility || facility.pin !== pin) return res.status(401).json({ error: 'Invalid facility credentials' })
+  if (!facility) return res.status(404).json({ error: 'Facility not found' })
+  if (facility.is_active === false) return res.status(403).json({ error: facility.suspension_reason || 'This facility is paused by platform admin pending review.' })
 
   const patient = await findPatientByIdentifier(patientId)
   if (!patient || patient.facility_id !== facilityId) return res.status(404).json({ error: 'Patient not found for this facility' })
@@ -5554,14 +5865,17 @@ app.get('/api/facilities', async (req, res) => {
     const fallbackResult = await fallback
     data = fallbackResult.data || []
   }
-  const facilityIds = (data || []).map((facility) => facility.id).filter(Boolean)
-  const { data: wallets } = facilityIds.length
-    ? await supabase.from('facility_wallets').select('facility_id, balance_ngn').in('facility_id', facilityIds)
-    : { data: [] }
-  const walletByFacility = new Map((wallets || []).map((wallet) => [wallet.facility_id, wallet]))
-  const result = (data || []).map(f => ({
-    ...f,
-    wallet_balance_ngn: walletByFacility.get(f.id)?.balance_ngn ?? f.facility_wallets?.[0]?.balance_ngn ?? 0,
+  const result = (data || []).map((facility) => ({
+    id: facility.id,
+    type: facility.type,
+    name: facility.name,
+    state: facility.state,
+    lga: facility.lga,
+    address: facility.address,
+    phone: facility.phone,
+    email: facility.email,
+    referral_payout_ngn: facility.referral_payout_ngn || 0,
+    is_active: facility.is_active !== false,
   }))
   res.json({ facilities: result })
 })
@@ -5628,7 +5942,11 @@ app.post('/api/facilities/auth', async (req, res) => {
   }
   const wallet = await getOrCreateFacilityWallet(facilityId)
   const { data: tx } = await supabase.from('facility_wallet_tx').select('*').eq('facility_id', facilityId).order('created_at', { ascending: false }).limit(20)
-  res.json({ facility: { ...facility, pin: undefined }, wallet, transactions: tx || [] })
+  res.json({
+    facility: { ...facility, pin: undefined, session_proof: createActorSessionProof('facility', facility.id) },
+    wallet,
+    transactions: tx || [],
+  })
 })
 
 app.post('/api/admin/facilities/:facilityId/fund', async (req, res) => {
@@ -5649,7 +5967,7 @@ app.post('/api/admin/facilities/:facilityId/fund', async (req, res) => {
 
 // ---------- CONSULTATIONS (NGN) ----------
 app.post('/api/consultations/start', async (req, res) => {
-  const { patientId, doctorId, channel, track, facilityId, facilityPin, durationMin } = req.body
+  const { patientId, doctorId, channel, track, facilityId, durationMin } = req.body
   const allowedChannels = ['direct_home', 'facility_private', 'facility_phc']
   if (!patientId || !doctorId || !allowedChannels.includes(channel)) return res.status(400).json({ error: 'patientId, doctorId, and valid channel required' })
   if (channel === 'direct_home' && !verifyActorSessionProof(getRequestSessionProof(req), 'patient', patientId)) {
@@ -5665,9 +5983,10 @@ app.post('/api/consultations/start', async (req, res) => {
   const resolvedDoctorId = String(doctor.id || doctorId)
 
   if (channel !== 'direct_home') {
-    if (!facilityId || !facilityPin) return res.status(400).json({ error: 'facilityId and facilityPin required' })
+    if (!facilityId) return res.status(400).json({ error: 'facilityId required' })
+    if (!hasFacilitySessionProof(req, facilityId)) return res.status(401).json({ error: 'A valid signed facility session is required.' })
     const facility = await getFacilityById(facilityId)
-    if (!facility || facility.pin !== facilityPin) return res.status(401).json({ error: 'Invalid facility credentials' })
+    if (!facility) return res.status(404).json({ error: 'Facility not found.' })
     if (facility.is_active === false) return res.status(403).json({ error: facility.suspension_reason || 'This facility is paused by platform admin pending review.' })
     if ((channel === 'facility_private' && facility.type !== 'private_clinic') ||
         (channel === 'facility_phc' && facility.type !== 'phc')) {
@@ -5754,7 +6073,6 @@ app.post('/api/consultations/start', async (req, res) => {
 
   const waitingSignal = {
     id: generateId('sig'),
-    seq: Date.now() * 1000 + (++videoSignalSeq % 1000),
     room_id: id,
     sender_id: String(patientRecord.id),
     sender_type: 'patient',
@@ -5762,7 +6080,6 @@ app.post('/api/consultations/start', async (req, res) => {
     payload: { source: 'consultation_start' },
     created_at: now,
   }
-  rememberFallbackVideoSignal(waitingSignal)
   void insertAdaptive('video_signals', waitingSignal)
     .then((result) => {
       if (result.error) console.warn('Consultation waiting signal skipped:', result.error.message)
@@ -5834,12 +6151,7 @@ app.post('/api/consultations/end', async (req, res) => {
   let actorIsFacility = false
 
   if (consultation.facility_id) {
-    const facilityPin = req.body?.facilityPin || req.body?.pin
-    if (facilityPin) {
-      const facility = await getFacilityById(consultation.facility_id)
-      actorIsFacility = Boolean(facility && facility.pin === facilityPin)
-      if (!actorIsFacility) return res.status(401).json({ error: 'Invalid facility credentials' })
-    }
+    actorIsFacility = hasFacilitySessionProof(req, consultation.facility_id)
   }
   if (!actorIsDoctor && !actorIsPatient && !actorIsFacility) {
     return res.status(403).json({ error: 'Patient, doctor, or facility credentials are required to complete this consultation' })
@@ -6085,11 +6397,13 @@ app.get('/api/referrals/facility', async (req, res) => {
 })
 
 app.post('/api/referrals/facility/redeem', async (req, res) => {
-  const { facilityId, pin, code } = req.body
-  if (!facilityId || !pin || !code) return res.status(400).json({ error: 'facilityId, pin, code required' })
+  const { facilityId, code } = req.body || {}
+  if (!facilityId || !code) return res.status(400).json({ error: 'facilityId and code are required' })
+  if (!hasFacilitySessionProof(req, facilityId)) return res.status(401).json({ error: 'A valid signed facility session is required.' })
 
   const facility = await getFacilityById(facilityId)
-  if (!facility || facility.pin !== pin) return res.status(401).json({ error: 'Invalid facility credentials' })
+  if (!facility) return res.status(404).json({ error: 'Facility not found.' })
+  if (facility.is_active === false) return res.status(403).json({ error: 'This facility account is paused.' })
 
   const { data: referral } = await supabase.from('facility_referrals').select('*').eq('code', code).eq('facility_id', facilityId).maybeSingle()
   if (!referral) return res.status(404).json({ error: 'Referral not found' })
@@ -6143,22 +6457,30 @@ app.post('/api/referrals/facility/redeem', async (req, res) => {
 
 // ---------- LAB ORDERS & PAYMENTS ----------
 app.post('/api/labs/order', async (req, res) => {
+  const actor = actorSessionFromRequest(req)
+  if (!actor || actor.actorType !== 'doctor') return res.status(401).json({ error: 'A valid signed doctor session is required.' })
   const { consultationId, patientId, patientName, doctorId, doctorName, doctorLicenseNumber, doctorSignatureDataUrl, facilityId, tests, total_price_ngn } = req.body
-  if (!patientId || !doctorId || !tests?.length || !total_price_ngn) return res.status(400).json({ error: 'Patient, doctor, requested tests, and estimated price are required' })
+  if (!patientId || !doctorId || String(doctorId) !== actor.actorId || !consultationId || !Array.isArray(tests) || !tests.length || !total_price_ngn) return res.status(400).json({ error: 'A matching patient, doctor, consultation, requested tests, and estimated price are required' })
+
+  const { room, error: consultationError } = await findConsultationRoom(String(consultationId))
+  if (consultationError) return res.status(503).json({ error: 'Consultation access could not be verified.' })
+  if (!room || String(room.patient_id || '') !== String(patientId) || String(room.doctor_id || '') !== actor.actorId) {
+    return res.status(403).json({ error: 'This consultation does not match the patient and doctor.' })
+  }
 
   if (facilityId) {
     const facility = await getFacilityById(facilityId)
-    if (!facility || facility.type !== 'lab') return res.status(400).json({ error: 'facilityId must be a lab when supplied' })
+    if (!facility || String(facility.type || '').toLowerCase() !== 'lab' || facility.is_active === false) return res.status(400).json({ error: 'facilityId must identify an active lab' })
   }
 
   const [{ data: doctorRow }, patientRecord] = await Promise.all([
     supabase.from('doctors').select('name, license_number, signature_data_url').eq('id', doctorId).maybeSingle(),
     findPatientByIdentifier(patientId),
   ])
-  const signatureDataUrl = doctorSignatureDataUrl || doctorRow?.signature_data_url || null
+  const signatureDataUrl = doctorRow?.signature_data_url || null
   const resolvedPatientId = patientRecord?.id || patientId
-  const resolvedPatientName = patientName || patientRecord?.name || null
-  const resolvedDoctorName = doctorName || doctorRow?.name || null
+  const resolvedPatientName = patientRecord?.name || null
+  const resolvedDoctorName = doctorRow?.name || null
   const resolvedDoctorLicenseNumber = doctorLicenseNumber || doctorRow?.license_number || null
 
   const order = {
@@ -6203,11 +6525,28 @@ app.post('/api/labs/order', async (req, res) => {
 })
 
 app.get('/api/labs/orders', async (req, res) => {
+  const actor = actorSessionFromRequest(req)
+  if (!actor) return res.status(401).json({ error: 'A valid signed session is required.' })
   const { patientId, doctorId, facilityId, consultationId } = req.query
   let query = supabase.from('lab_orders').select('*').order('created_at', { ascending: false })
-  if (patientId) query = query.eq('patient_id', patientId)
-  if (doctorId) query = query.eq('doctor_id', doctorId)
-  if (facilityId) query = query.eq('facility_id', facilityId)
+  if (actor.actorType === 'patient') {
+    if (!patientId || String(patientId) !== actor.actorId) return res.status(403).json({ error: 'Patients can only read their own lab orders.' })
+    query = query.eq('patient_id', actor.actorId)
+  } else if (actor.actorType === 'doctor') {
+    if (doctorId && String(doctorId) !== actor.actorId) return res.status(403).json({ error: 'Doctors can only read their own lab orders.' })
+    query = query.eq('doctor_id', actor.actorId)
+    if (patientId && !await doctorHasPatientRelationship(supabase, actor.actorId, patientId)) return res.status(403).json({ error: 'This patient is not linked to your clinical records.' })
+    if (patientId) query = query.eq('patient_id', patientId)
+  } else if (actor.actorType === 'facility') {
+    if (!facilityId || String(facilityId) !== actor.actorId) return res.status(403).json({ error: 'Facilities can only read their own lab orders.' })
+    query = query.eq('facility_id', actor.actorId)
+    if (patientId) {
+      const scopedPatient = await supabase.from('patients').select('id').eq('id', patientId).eq('facility_id', actor.actorId).maybeSingle()
+      if (scopedPatient.error) return res.status(503).json({ error: 'Facility patient access could not be verified.' })
+      if (!scopedPatient.data) return res.status(404).json({ error: 'Patient not found for this facility.' })
+      query = query.eq('patient_id', patientId)
+    }
+  } else return res.status(403).json({ error: 'This account cannot read lab orders.' })
   if (consultationId) query = query.eq('consultation_id', consultationId)
   const { data, error } = await query.limit(100)
   if (error) return res.status(500).json({ error: error.message })
@@ -6296,15 +6635,24 @@ app.get('/api/admin/audit-logs', async (req, res) => {
 
 // ---------- PAYMENTS / WEBHOOKS ----------
 app.post('/api/payments/kora/initialize', async (req, res) => {
-  const { amount, currency, description, customer, metadata } = req.body
+  const actor = actorSessionFromRequest(req)
+  if (!actor || actor.actorType !== 'patient') return res.status(401).json({ error: 'A valid signed patient session is required.' })
+  const { amount, currency, description } = req.body || {}
+  const metadata = req.body?.metadata && typeof req.body.metadata === 'object' && !Array.isArray(req.body.metadata) ? req.body.metadata : {}
+  if (metadata.patientId && String(metadata.patientId) !== actor.actorId) return res.status(403).json({ error: 'Payment patient does not match the signed session.' })
   const numericAmount = safeNumber(amount)
-  if (numericAmount === null || numericAmount <= 0) return res.status(400).json({ error: 'Valid payment amount is required' })
+  if (numericAmount === null || numericAmount <= 0 || numericAmount > 10000000) return res.status(400).json({ error: 'Valid payment amount is required' })
   const chargeCurrency = String(currency || KORA_CHARGE_CURRENCY || 'NGN').trim().toUpperCase()
+  if (!/^[A-Z]{3}$/.test(chargeCurrency)) return res.status(400).json({ error: 'A valid ISO currency code is required.' })
+
+  const { data: patient, error: patientError } = await supabase.from('patients').select('id,email,name').eq('id', actor.actorId).maybeSingle()
+  if (patientError) return res.status(503).json({ error: 'Patient payment profile could not be loaded.' })
+  if (!patient) return res.status(404).json({ error: 'Patient not found.' })
 
   const reference = `kora-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
   const { error: paymentInsertError } = await insertPaymentRecord({
-    id: reference, patient_id: metadata?.patientId || metadata?.patient_id || 'system', doctor_id: metadata?.doctorId || metadata?.doctor_id || 'system', amount: numericAmount, currency: chargeCurrency, description,
-    customer, metadata, status: 'pending', provider: 'kora', reference, created_at: new Date().toISOString()
+    id: reference, patient_id: patient.id, doctor_id: 'system', amount: numericAmount, currency: chargeCurrency, description: String(description || 'GlobalDoc payment').slice(0, 500),
+    customer: { email: buildKoraCustomerEmail(patient.email, patient.id), name: buildKoraCustomerName(patient.name) }, metadata: { ...metadata, patientId: patient.id }, status: 'pending', provider: 'kora', reference, created_at: new Date().toISOString()
   })
   if (paymentInsertError) return res.status(500).json({ error: `Could not create payment record: ${paymentInsertError.message}` })
 
@@ -6327,8 +6675,8 @@ app.post('/api/payments/kora/initialize', async (req, res) => {
         notification_url: `${origin}/api/webhooks/kora`,
         narration: description || 'GlobalDoc payment',
         customer: {
-          email: customer?.email || metadata?.email || 'patient@globaldoc.com',
-          name: customer?.name || metadata?.name || 'GlobalDoc Patient',
+          email: buildKoraCustomerEmail(patient.email, patient.id),
+          name: buildKoraCustomerName(patient.name),
         },
         metadata: metadata || {},
       },
@@ -6358,7 +6706,9 @@ app.post('/api/payments', (req, res) => {
   app.handle(req, res)
 })
 
-app.get('/api/payments/kora/verify/:reference', async (req, res) => {
+app.get('/api/payments/kora/verify/:reference', distributedRateLimit('payment-verify', 10, 60), async (req, res) => {
+  const actor = actorSessionFromRequest(req)
+  if (!actor || actor.actorType !== 'patient') return res.status(401).json({ error: 'A valid signed patient session is required.' })
   const { reference } = req.params
   try {
     let payment = await findPaymentByReference(reference)
@@ -6371,33 +6721,35 @@ app.get('/api/payments/kora/verify/:reference', async (req, res) => {
       }
     }
     if (!payment) return res.status(404).json({ error: 'Payment not found', status: charge?.status || 'unknown' })
+    if (String(payment.patient_id || '') !== actor.actorId) return res.status(404).json({ error: 'Payment not found.' })
 
-    const paymentStatus = String(payment.status || '').toLowerCase()
-    const alreadyMarkedSuccessful = ['success', 'completed'].includes(paymentStatus)
-    if (!alreadyMarkedSuccessful && !charge) charge = await queryKoraCharge(payment.reference || payment.provider_reference || reference)
-    if (!alreadyMarkedSuccessful && !charge.ok) {
+    const paymentOwnerAuthenticated = true
+    charge = await queryKoraCharge(payment.reference || payment.provider_reference || reference)
+    if (!charge.ok) {
       return res.status(502).json({
         status: charge.status,
         credited: false,
         error: 'Could not verify payment with Kora',
         details: charge.error,
-        payment,
       })
     }
 
-    if (!alreadyMarkedSuccessful && !isKoraChargeSuccessful(charge.payload)) {
+    if (!isKoraChargeSuccessful(charge.payload)) {
       await supabase.from('payments').update({ status: charge.status || 'pending' }).eq('id', payment.id)
       return res.json({
         status: charge.status || 'pending',
         credited: false,
-        payment,
         message: 'Payment is not successful yet.',
       })
     }
 
-    if (charge?.payload) {
-      payment = await annotatePaymentFromKora(payment, charge.payload)
+    const validation = validateKoraChargeAgainstPayment(charge.payload, payment)
+    if (!validation.valid) {
+      console.warn('Kora payment verification mismatch:', payment.id, validation.reason)
+      return res.status(409).json({ status: 'mismatch', credited: false, error: validation.reason })
     }
+
+    payment = await annotatePaymentFromKora(payment, charge.payload)
 
     if (getPaymentPurpose(payment) === 'token_purchase') {
       const result = await creditTokenPurchasePayment(payment, 'Kora')
@@ -6405,9 +6757,11 @@ app.get('/api/payments/kora/verify/:reference', async (req, res) => {
       return res.json({
         status: 'success',
         credited: result.credited,
-        tokens: result.tokens,
-        emailDelivery: result.emailDelivery,
-        payment: refreshedPayment || payment,
+        ...(paymentOwnerAuthenticated ? {
+          tokens: result.tokens,
+          emailDelivery: result.emailDelivery,
+          payment: refreshedPayment || payment,
+        } : {}),
         message: result.reason,
       })
     }
@@ -6418,15 +6772,22 @@ app.get('/api/payments/kora/verify/:reference', async (req, res) => {
       return res.json({
         status: 'success',
         credited: result.credited,
-        tokens: result.tokens,
-        emailDelivery: result.emailDelivery,
-        payment: refreshedPayment || payment,
+        ...(paymentOwnerAuthenticated ? {
+          tokens: result.tokens,
+          emailDelivery: result.emailDelivery,
+          payment: refreshedPayment || payment,
+        } : {}),
         message: result.reason,
       })
     }
 
     await supabase.from('payments').update({ status: 'success' }).eq('id', payment.id)
-    return res.json({ status: 'success', credited: false, payment, message: 'Payment verified.' })
+    return res.json({
+      status: 'success',
+      credited: false,
+      ...(paymentOwnerAuthenticated ? { payment } : {}),
+      message: 'Payment verified.',
+    })
   } catch (error) {
     return res.status(503).json({
       status: 'unknown',
@@ -6437,7 +6798,6 @@ app.get('/api/payments/kora/verify/:reference', async (req, res) => {
 })
 
 app.post('/api/webhooks/kora', async (req, res) => {
-  const event = req.body?.event
   const data = req.body?.data || {}
   const reference = data.reference || data.payment_reference
 
@@ -6446,22 +6806,29 @@ app.post('/api/webhooks/kora', async (req, res) => {
   const { data: payment } = await supabase.from('payments').select('*').eq('reference', reference).maybeSingle()
   if (!payment) return res.status(404).json({ error: 'Payment not found' })
 
-  const successful = event === 'charge.success' || isKoraChargeSuccessful({ data })
-  if (!successful) {
-    await supabase.from('payments').update({ status: normalizeKoraStatus({ data }) || 'pending' }).eq('id', payment.id)
+  const charge = await queryKoraCharge(String(payment.reference || reference))
+  if (!charge.ok) return res.status(502).json({ error: 'Kora charge verification is temporarily unavailable' })
+  if (!isKoraChargeSuccessful(charge.payload)) {
+    await supabase.from('payments').update({ status: charge.status || 'pending' }).eq('id', payment.id)
     return res.json({ received: true, credited: false })
   }
 
-  const annotatedPayment = await annotatePaymentFromKora(payment, { data })
+  const validation = validateKoraChargeAgainstPayment(charge.payload, payment)
+  if (!validation.valid) {
+    console.warn('Kora webhook payment mismatch:', payment.id, validation.reason)
+    return res.status(409).json({ error: validation.reason })
+  }
+
+  const annotatedPayment = await annotatePaymentFromKora(payment, charge.payload)
 
   if (getPaymentPurpose(annotatedPayment) === 'token_purchase') {
     const result = await creditTokenPurchasePayment(annotatedPayment, 'Kora webhook')
-    return res.json({ received: true, credited: result.credited, tokens: result.tokens })
+    return res.json({ received: true, credited: result.credited })
   }
 
   if (getPaymentPurpose(annotatedPayment) === 'subscription') {
     const result = await creditSubscriptionPayment(annotatedPayment, 'Kora webhook')
-    return res.json({ received: true, credited: result.credited, tokens: result.tokens })
+    return res.json({ received: true, credited: result.credited })
   }
 
   await supabase.from('payments').update({ status: 'success' }).eq('id', annotatedPayment.id)
@@ -6469,223 +6836,30 @@ app.post('/api/webhooks/kora', async (req, res) => {
 })
 
 // ---------- VIDEO TOKEN ----------
-app.get('/api/video/token', (req, res) => {
-  const channelName = req.query.channelName
+app.get('/api/video/token', async (req, res) => {
+  const channelName = String(req.query.channelName || '').trim()
   if (!channelName) return res.status(400).json({ error: 'channelName required' })
+  const actor = actorSessionFromRequest(req)
+  if (!actor) return res.status(401).json({ error: 'A valid signed consultation participant session is required.' })
+  const { room, error } = await findConsultationRoom(channelName)
+  if (error) return res.status(503).json({ error: 'Consultation access could not be verified.' })
+  if (!room || !actorBelongsToConsultation(req, room, actor.actorId, actor.actorType)) return res.status(403).json({ error: 'This account is not a participant in the consultation.' })
+  if (!['active', 'in_progress'].includes(String(room.status || '').toLowerCase())) return res.status(409).json({ error: 'Video tokens are only available for active consultations.' })
   if (!AGORA_APP_ID || !AGORA_APP_CERTIFICATE) return res.status(500).json({ error: 'Video SDK not configured' })
   const token = RtcTokenBuilder.buildTokenWithUid(AGORA_APP_ID, AGORA_APP_CERTIFICATE, channelName, 0, RtcRole.PUBLISHER, Math.floor(Date.now() / 1000) + 3600)
   res.json({ token, appId: AGORA_APP_ID })
 })
 
-// ---------- VITAL PARAMETERS ----------
-app.post('/api/vital-requests', async (req, res) => {
-  const { consultationId, patientId, doctorId, parameterName, instructions } = req.body || {}
-  if (!consultationId || !patientId || !doctorId || !parameterName) {
-    return res.status(400).json({ error: 'consultationId, patientId, doctorId, and parameterName are required' })
-  }
-
-  await supabase
-    .from('vital_parameter_requests')
-    .update({ status: 'cancelled' })
-    .eq('consultation_id', consultationId)
-    .eq('patient_id', patientId)
-    .eq('doctor_id', doctorId)
-    .eq('parameter_name', parameterName)
-    .in('status', ['pending', 'measuring'])
-
-  const request = {
-    id: generateId('vreq'),
-    consultation_id: consultationId,
-    patient_id: patientId,
-    doctor_id: doctorId,
-    parameter_name: parameterName,
-    instructions: instructions || null,
-    status: 'pending',
-    requested_at: new Date().toISOString(),
-    created_at: new Date().toISOString(),
-  }
-  const insert = await insertAdaptive('vital_parameter_requests', request)
-  if (insert.error) return res.status(500).json({ error: insert.error.message })
-  await insertAdaptive('notifications', {
-    id: generateId('notif'),
-    user_id: patientId,
-    user_type: 'patient',
-    notification_type: 'vital_request',
-    type: 'vital_request',
-    title: 'Vital sign requested',
-    message: instructions || `Your doctor requested ${parameterName}. Open the video room to capture and save it.`,
-    related_resource_type: 'vital_parameter_request',
-    related_resource_id: request.id,
-    is_read: false,
-    notification_channels: ['in_app', 'voice_prompt'],
-    created_at: new Date().toISOString(),
-  }).catch(() => null)
-  const patient = await findPatientByIdentifier(patientId)
-  const emailDelivery = await sendUserNotificationEmail({
-    userId: patient?.id || patientId,
-    userType: 'patient',
-    email: patient?.email,
-    name: patient?.name,
-    subject: 'GlobalDoc vital sign request',
-    message: instructions || `Your doctor requested ${parameterName}. Open your active consultation to accept or skip the request.`,
-    actionUrl: `${getPublicAppUrl()}/patient`,
-    purpose: 'vital_request',
-    resourceType: 'vital_parameter_request',
-    resourceId: request.id,
-  })
-  res.status(201).json({ request, emailDelivery, message: 'Vital request sent' })
+registerConsultationVitalsRoutes(app, {
+  supabase,
+  generateId,
+  insertAdaptive,
+  findPatientByIdentifier,
+  getDoctorProfile,
+  sendUserNotificationEmail,
+  getPublicAppUrl,
 })
-
-app.get('/api/vital-requests', async (req, res) => {
-  const { consultationId, patientId, doctorId, status } = req.query
-  let query = supabase.from('vital_parameter_requests').select('*').order('requested_at', { ascending: false })
-  if (consultationId) query = query.eq('consultation_id', consultationId)
-  if (patientId) query = query.eq('patient_id', patientId)
-  if (doctorId) query = query.eq('doctor_id', doctorId)
-  if (status) query = query.eq('status', status)
-  const { data, error } = await query.limit(50)
-  if (error) return res.status(500).json({ error: error.message })
-  res.json({ requests: data || [] })
-})
-
-app.patch('/api/vital-requests/:requestId', async (req, res) => {
-  const status = ['pending', 'measuring', 'completed', 'cancelled'].includes(String(req.body?.status || ''))
-    ? String(req.body.status)
-    : undefined
-  const updates = {
-    status,
-    completed_at: status === 'completed' ? new Date().toISOString() : undefined,
-  }
-  Object.keys(updates).forEach((key) => updates[key] === undefined && delete updates[key])
-  const { data, error } = await supabase
-    .from('vital_parameter_requests')
-    .update(updates)
-    .eq('id', req.params.requestId)
-    .select('*')
-    .maybeSingle()
-  if (error) return res.status(500).json({ error: error.message })
-  res.json({ request: data, message: 'Vital request updated' })
-})
-
-app.post('/api/vital-requests/cancel-active', async (req, res) => {
-  const { consultationId, patientId, doctorId } = req.body || {}
-  if (!consultationId && !patientId && !doctorId) {
-    return res.status(400).json({ error: 'consultationId, patientId, or doctorId is required' })
-  }
-  let query = supabase
-    .from('vital_parameter_requests')
-    .update({ status: 'cancelled' })
-    .in('status', ['pending', 'measuring'])
-  if (consultationId) query = query.eq('consultation_id', consultationId)
-  if (patientId) query = query.eq('patient_id', patientId)
-  if (doctorId) query = query.eq('doctor_id', doctorId)
-  const { error } = await query
-  if (error) return res.status(500).json({ error: error.message })
-  res.json({ message: 'Active vital requests cancelled' })
-})
-
-app.get('/api/vital-parameters', async (req, res) => {
-  const { consultationId, patientId, doctorId } = req.query
-  let query = supabase.from('vital_parameters').select('*').order('measured_at', { ascending: false })
-  if (consultationId) query = query.eq('consultation_id', consultationId)
-  if (patientId) query = query.eq('patient_id', patientId)
-  if (doctorId) query = query.eq('doctor_id', doctorId)
-  const { data, error } = await query.limit(100)
-  if (error) return res.status(500).json({ error: error.message })
-  res.json({ vitals: data || [] })
-})
-
-app.post('/api/vital-parameters', async (req, res) => {
-  let {
-    consultation_id,
-    patient_id,
-    doctor_id,
-    request_id,
-    parameter_name,
-    parameter_value,
-    unit,
-    source,
-    confidence,
-    measured_at,
-    metadata,
-  } = req.body || {}
-
-  if (request_id && (!consultation_id || !patient_id || !doctor_id || !parameter_name)) {
-    const { data: requestRow, error: requestError } = await supabase
-      .from('vital_parameter_requests')
-      .select('*')
-      .eq('id', request_id)
-      .maybeSingle()
-    if (requestError) return res.status(500).json({ error: requestError.message })
-    if (requestRow) {
-      consultation_id = consultation_id || requestRow.consultation_id
-      patient_id = patient_id || requestRow.patient_id
-      doctor_id = doctor_id || requestRow.doctor_id
-      parameter_name = parameter_name || requestRow.parameter_name
-    }
-  }
-
-  if (!patient_id || !parameter_name || parameter_value === undefined || parameter_value === null) {
-    return res.status(400).json({ error: 'patient_id, parameter_name, and parameter_value are required' })
-  }
-
-  const vital = {
-    id: generateId('vital'),
-    consultation_id: consultation_id || null,
-    patient_id,
-    doctor_id: doctor_id || null,
-    request_id: request_id || null,
-    parameter_name,
-    parameter_value: String(parameter_value),
-    unit: unit || null,
-    source: source || 'manual',
-    confidence: confidence ?? null,
-    metadata: metadata || null,
-    measured_at: measured_at || new Date().toISOString(),
-    created_at: new Date().toISOString(),
-  }
-
-  const insert = await insertVitalParameterAdaptive(vital)
-  if (insert.error) return res.status(500).json({ error: insert.error.message })
-  if (request_id) {
-    await supabase.from('vital_parameter_requests').update({
-      status: 'completed',
-      completed_at: new Date().toISOString(),
-    }).eq('id', request_id)
-  }
-  if (doctor_id) {
-    await insertAdaptive('notifications', {
-      id: generateId('notif'),
-      user_id: doctor_id,
-      user_type: 'doctor',
-      notification_type: 'vital_recorded',
-      type: 'vital_recorded',
-      title: 'Vital sign saved',
-      message: `${parameter_name} was captured and saved for this consultation.`,
-      related_resource_type: 'vital_parameter',
-      related_resource_id: insert.row?.id || vital.id,
-      is_read: false,
-      notification_channels: ['in_app', 'email'],
-      created_at: new Date().toISOString(),
-    }).catch(() => null)
-  }
-  const doctor = doctor_id ? await getDoctorProfile(doctor_id) : null
-  const emailDelivery = doctor
-    ? await sendUserNotificationEmail({
-        userId: doctor.id,
-        userType: 'doctor',
-        email: doctor.email,
-        name: doctor.name,
-        subject: 'GlobalDoc vital sign recorded',
-        message: `${parameter_name} was captured and saved for your patient.`,
-        actionUrl: `${getPublicAppUrl()}/doctor`,
-        purpose: 'vital_recorded',
-        resourceType: 'vital_parameter',
-        resourceId: insert.row?.id || vital.id,
-      })
-    : { sent: false, reason: 'Doctor email missing' }
-  res.status(201).json({ vital, emailDelivery, message: 'Vital parameter recorded' })
-})
+registerFacilityPhcRoutes(app, { supabase, generateId })
 
 // ---------- FORGOT / RESET PASSWORD ----------
 app.post('/api/auth/forgot-password', async (req, res) => {
@@ -6699,7 +6873,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
   const { data: user, error: lookupError } = await supabase.from(table).select('id,email,name').eq('email', normalizedEmail).limit(1).maybeSingle()
   if (lookupError) return res.status(503).json({ error: 'Unable to verify the account right now. Please try again shortly.' })
   if (!user) {
-    // Do not reveal whether the email exists – simply return ok
+    // Do not reveal whether the email exists â€“ simply return ok
     return res.json({ delivered: false, message: 'If that email is registered, a reset link will be sent.' })
   }
 

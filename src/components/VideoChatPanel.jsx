@@ -20,7 +20,7 @@ const CLEAN_AUDIO_CONSTRAINTS = {
 
 const REMOTE_SPEAKER_VOLUME = 0.72
 
-function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId, autoStart = false, onEndCall }) {
+function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId, sessionProof = '', autoStart = false, onEndCall }) {
   const { addError } = useError()
   const localVideoRef = useRef(null)
   const remoteVideoRef = useRef(null)
@@ -45,6 +45,7 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
   const ignoreOfferRef = useRef(false)
   const callStartedRef = useRef(false)
   const callStartedAtRef = useRef(null)
+  const audioOnlyModeRef = useRef(false)
   const remoteAudioMutedRef = useRef(true)
   const [callStarted, setCallStarted] = useState(false)
   const [connecting, setConnecting] = useState(false)
@@ -60,6 +61,7 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
   const [joinRequests, setJoinRequests] = useState([])
   const [networkMode, setNetworkMode] = useState('standard')
   const [turnConfigured, setTurnConfigured] = useState(false)
+  const [audioOnlyMode, setAudioOnlyMode] = useState(false)
 
   const roomId = String(consultationId || '').trim()
   const participantId = String(userId || doctorId || patientId || userType || '').trim()
@@ -137,7 +139,10 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
 
   const loadIceServers = async () => {
     try {
-      const response = await apiFetch('/api/video/ice-servers')
+      const params = new URLSearchParams({ roomId, userId: participantId, userType: String(userType || '') })
+      const response = await apiFetch(`/api/video/ice-servers?${params.toString()}`, {
+        headers: { 'x-session-proof': sessionProof },
+      })
       const data = await response.json().catch(() => ({}))
       if (response.ok && Array.isArray(data.iceServers) && data.iceServers.length > 0) {
         iceServersRef.current = data.iceServers
@@ -164,9 +169,9 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
   const sendSignal = async (type, payload) => {
     if (!roomId || !participantId) return
     const signalPayload = normalizeSignalPayload(payload)
-    await apiFetch('/api/video-signal', {
+    const response = await apiFetch('/api/video-signal', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-session-proof': sessionProof },
       body: JSON.stringify({
         roomId,
         senderId: participantId,
@@ -180,6 +185,8 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
         },
       }),
     })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(data.error || 'Could not send consultation signal')
   }
 
   const tuneSenderQuality = async (sender, track) => {
@@ -210,16 +217,21 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
       userType,
       patientId,
       doctorId,
+      mediaMode: audioOnlyModeRef.current ? 'audio' : 'video',
     })
   }
 
-  const acceptJoin = async () => {
+  const acceptJoin = async (request = joinRequests[0]) => {
+    const requestedAudioOnly = request?.payload?.mediaMode === 'audio'
+    audioOnlyModeRef.current = requestedAudioOnly
+    setAudioOnlyMode(requestedAudioOnly)
     await sendSignal('join_accept', {
       acceptedAt: new Date().toISOString(),
       doctorId,
       patientId,
+      mediaMode: requestedAudioOnly ? 'audio' : 'video',
     })
-    await startCall()
+    await startCall({ audioOnly: requestedAudioOnly })
   }
 
   const createManagedAudioTrack = (stream) => {
@@ -272,16 +284,17 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
 
   const attachLocalStream = async () => {
     if (streamRef.current) return streamRef.current
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
+    const constraints = {
+      audio: CLEAN_AUDIO_CONSTRAINTS,
+      ...(audioOnlyModeRef.current ? {} : { video: {
         facingMode: { ideal: 'user' },
         width: { ideal: mediaProfile.width },
         height: { ideal: mediaProfile.height },
         frameRate: { ideal: Math.min(24, mediaProfile.frameRate), max: mediaProfile.frameRate },
-      },
-      audio: CLEAN_AUDIO_CONSTRAINTS,
-    })
-    setNetworkMode(mediaProfile.mode)
+      } }),
+    }
+    const stream = await navigator.mediaDevices.getUserMedia(constraints)
+    setNetworkMode(audioOnlyModeRef.current ? 'voice' : mediaProfile.mode)
     stream.getAudioTracks().forEach((track) => {
       track.applyConstraints?.(CLEAN_AUDIO_CONSTRAINTS).catch(() => null)
     })
@@ -370,7 +383,7 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
   }
 
   const refreshFrontCamera = async () => {
-    if (!callStarted) return
+    if (!callStarted || audioOnlyModeRef.current) return
     try {
       const nextStream = await navigator.mediaDevices.getUserMedia({
         video: {
@@ -476,10 +489,11 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
       doctorId,
       patientId,
       reconnect: true,
+      mediaMode: audioOnlyModeRef.current ? 'audio' : 'video',
     })
     if (shouldCreateOffer) {
       await announceJoin()
-      await createOffer()
+      await createOffer({ iceRestart: true })
     }
   }
 
@@ -540,7 +554,7 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
     }, RECONNECT_INTERVAL_MS)
   }
 
-  const createOffer = async () => {
+  const createOffer = async ({ iceRestart = false } = {}) => {
     const peer = await createPeer()
     if (isClosedPeer(peer)) return
     if (makingOfferRef.current) return
@@ -549,7 +563,11 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
       if (peer.signalingState !== 'stable') {
         await peer.setLocalDescription({ type: 'rollback' }).catch(() => null)
       }
-      const offer = await peer.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true })
+      const offer = await peer.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: !audioOnlyModeRef.current,
+        iceRestart,
+      })
       await peer.setLocalDescription(offer)
       await sendSignal('offer', peer.localDescription || offer)
       setStatus('Waiting for other participant')
@@ -562,14 +580,27 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
     if (!signal?.id || processedSignalsRef.current.has(signal.id)) return
     processedSignalsRef.current.add(signal.id)
 
-    if ((signal.type === 'join_accept' || signal.type === 'ready') && shouldCreateOffer && callStarted) {
+    if (signal.type === 'join_accept' && shouldCreateOffer && callStarted) {
+      audioOnlyModeRef.current = signal.payload?.mediaMode === 'audio'
+      setAudioOnlyMode(audioOnlyModeRef.current)
       resetPeerOnly()
-      await createOffer()
-      setStatus('Doctor joined. Reconnecting remote video')
+      await createOffer({ iceRestart: true })
+      setStatus(audioOnlyModeRef.current ? 'Voice call connected' : 'Doctor joined. Reconnecting remote video')
       return
     }
 
     if (signal.type === 'join_request' || signal.type === 'join_accept' || signal.type === 'ready') return
+
+    if (signal.type === 'vitals_update') {
+      window.dispatchEvent(new CustomEvent('globaldoc:vitals-updated', {
+        detail: {
+          consultationId: roomId,
+          vital: signal.payload?.vital || null,
+          senderType: signal.sender_type || signal.payload?.senderType || '',
+        },
+      }))
+      return
+    }
 
     const peer = await createPeer()
     if (isClosedPeer(peer)) return
@@ -616,7 +647,9 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
 
   const pollJoinRequests = async () => {
     if (!roomId || !participantId || callStarted || shouldCreateOffer) return
-    const response = await apiFetch(`/api/video-signal?roomId=${encodeURIComponent(roomId)}&senderId=${encodeURIComponent(participantId)}&since=0&type=join_request`)
+    const response = await apiFetch(`/api/video-signal?roomId=${encodeURIComponent(roomId)}&senderId=${encodeURIComponent(participantId)}&senderType=${encodeURIComponent(userType || '')}&since=0&type=join_request`, {
+      headers: { 'x-session-proof': sessionProof },
+    })
     const data = await response.json().catch(() => ({}))
     const signals = Array.isArray(data.signals) ? data.signals : []
     const latestBySender = new Map()
@@ -627,7 +660,9 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
   const pollSignals = async () => {
     if (!roomId || !participantId || !callStarted) return
     try {
-      const response = await apiFetch(`/api/video-signal?roomId=${encodeURIComponent(roomId)}&senderId=${encodeURIComponent(participantId)}&since=${lastSignalSeqRef.current}`)
+      const response = await apiFetch(`/api/video-signal?roomId=${encodeURIComponent(roomId)}&senderId=${encodeURIComponent(participantId)}&senderType=${encodeURIComponent(userType || '')}&since=${lastSignalSeqRef.current}`, {
+        headers: { 'x-session-proof': sessionProof },
+      })
       if (!response.ok) throw new Error('Video signaling is temporarily unavailable')
       const data = await response.json().catch(() => ({}))
       signalFailureCountRef.current = 0
@@ -643,7 +678,7 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
     }
   }
 
-  const startCall = async () => {
+  const startCall = async ({ audioOnly = audioOnlyModeRef.current } = {}) => {
     if (!roomId) {
       addError('Select or start a consultation before opening video.', 'warning')
       return
@@ -656,6 +691,8 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
     setConnecting(true)
     try {
       clearReconnectTimer()
+      audioOnlyModeRef.current = Boolean(audioOnly)
+      setAudioOnlyMode(Boolean(audioOnly))
       await loadIceServers()
       await createPeer()
       callStartedRef.current = true
@@ -665,13 +702,18 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
         readyAt: new Date().toISOString(),
         doctorId,
         patientId,
+        mediaMode: audioOnlyModeRef.current ? 'audio' : 'video',
       })
-      setStatus(shouldCreateOffer ? 'Creating room' : 'Waiting for patient or facility')
+      setStatus(audioOnlyModeRef.current
+        ? (shouldCreateOffer ? 'Starting voice call' : 'Waiting for voice call')
+        : (shouldCreateOffer ? 'Creating room' : 'Waiting for patient or facility'))
       if (shouldCreateOffer) {
         await announceJoin()
         await createOffer()
       }
-      addError('Secure video room opened. Allow camera and microphone access when prompted.', 'success')
+      addError(audioOnlyModeRef.current
+        ? 'Secure voice room opened. Allow microphone access when prompted.'
+        : 'Secure video room opened. Allow camera and microphone access when prompted.', 'success')
     } catch (error) {
       callStartedRef.current = false
       setCallStarted(false)
@@ -704,6 +746,8 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
     setRemoteAudioMuted(true)
     remoteAudioMutedRef.current = true
     setVideoMuted(false)
+    audioOnlyModeRef.current = false
+    setAudioOnlyMode(false)
     setStatus('Closed')
   }
 
@@ -719,12 +763,12 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
   useEffect(() => {
     lastSignalSeqRef.current = 0
     processedSignalsRef.current = new Set()
-    if (peerRef.current) {
-      resetPeerOnly()
-      callStartedRef.current = false
-      setCallStarted(false)
+    if (peerRef.current || streamRef.current) {
+      endCall()
       setStatus('Ready')
     }
+    audioOnlyModeRef.current = false
+    setAudioOnlyMode(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId, participantId])
 
@@ -791,6 +835,34 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
   }, [callStarted, roomId, participantId])
 
   useEffect(() => {
+    const resumeSignals = () => {
+      if (callStartedRef.current && document.visibilityState === 'visible') {
+        audioContextRef.current?.resume?.().catch(() => null)
+        if (!remoteAudioMutedRef.current) remoteAudioContextRef.current?.resume?.().catch(() => null)
+        const peer = peerRef.current
+        if (peer && (peer.connectionState === 'failed' || peer.connectionState === 'disconnected')) {
+          void reconnectNow()
+        }
+        void pollSignals().catch(() => scheduleReconnect())
+      }
+    }
+    const resumeNetwork = () => {
+      const peer = peerRef.current
+      if (navigator.onLine && callStartedRef.current && peer
+        && (peer.connectionState === 'failed' || peer.connectionState === 'disconnected')) {
+        void reconnectNow()
+      }
+    }
+    document.addEventListener('visibilitychange', resumeSignals)
+    window.addEventListener('online', resumeNetwork)
+    return () => {
+      document.removeEventListener('visibilitychange', resumeSignals)
+      window.removeEventListener('online', resumeNetwork)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
     if (callStarted || shouldCreateOffer || !roomId || !participantId) return undefined
     const interval = window.setInterval(() => {
       void pollJoinRequests().catch(() => null)
@@ -837,14 +909,53 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  useEffect(() => {
+    const handleChatVoiceAction = (event) => {
+      const detail = event.detail || {}
+      if (String(detail.roomId || '') !== roomId) return
+      if (detail.action === 'toggle-mic' && callStartedRef.current) {
+        toggleAudio()
+        return
+      }
+      if (detail.action === 'toggle-speaker' && callStartedRef.current) {
+        toggleRemoteAudio()
+        return
+      }
+      if (detail.action === 'end' && callStartedRef.current) {
+        endCall()
+        return
+      }
+      audioOnlyModeRef.current = true
+      setAudioOnlyMode(true)
+      if (detail.action === 'start' && shouldCreateOffer && !callStartedRef.current) {
+        void startCall({ audioOnly: true })
+      } else if (detail.action === 'accept' && !shouldCreateOffer && joinRequests.length > 0) {
+        void acceptJoin(joinRequests[0]).catch((error) => addError(error.message || 'Could not accept the voice call.', 'error'))
+      }
+    }
+    window.addEventListener('globaldoc:consultation-voice-action', handleChatVoiceAction)
+    return () => window.removeEventListener('globaldoc:consultation-voice-action', handleChatVoiceAction)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomId, shouldCreateOffer, joinRequests, audioMuted, remoteAudioMuted, callStarted])
+
+  useEffect(() => {
+    if (!audioOnlyMode) return
+    const state = callStarted
+      ? connectionState === 'connected' ? 'connected' : status.toLowerCase().startsWith('reconnecting') ? 'reconnecting' : 'connecting'
+      : status === 'Closed' ? 'closed' : 'ready'
+    window.dispatchEvent(new CustomEvent('globaldoc:consultation-voice-state', {
+      detail: { roomId, state, audioMuted, remoteAudioMuted },
+    }))
+  }, [roomId, audioOnlyMode, callStarted, connectionState, status, audioMuted, remoteAudioMuted])
+
   return (
     <div className="space-y-6">
       <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xl shadow-slate-200/50">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
           <div>
-            <p className="text-xs font-black uppercase tracking-[0.18em] text-brand-700">Secure browser video room</p>
-            <h2 className="mt-1 text-2xl font-bold text-slate-900">Video and audio consultation</h2>
-            <p className="mt-2 text-sm text-slate-500">Remote sound starts muted. Enable clear speaker when you are ready; voice is filtered for lower feedback and cleaner speech.</p>
+            <p className="text-xs font-black uppercase tracking-[0.18em] text-brand-700">Secure browser consultation room</p>
+            <h2 className="mt-1 text-2xl font-bold text-slate-900">{audioOnlyMode ? 'Live audio consultation' : 'Video and audio consultation'}</h2>
+            <p className="mt-2 text-sm text-slate-500">Remote sound starts muted. Enable the speaker when ready; voice is filtered for lower feedback and clearer speech.</p>
             <div className="mt-4 grid gap-2 text-xs font-semibold text-slate-600 sm:grid-cols-2 lg:grid-cols-4">
               <span className="rounded-2xl bg-slate-50 px-3 py-2 ring-1 ring-slate-100">Room: {roomId || 'None'}</span>
               <span className="rounded-2xl bg-slate-50 px-3 py-2 ring-1 ring-slate-100">Status: {status}</span>
@@ -861,11 +972,11 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
             {!shouldCreateOffer && !callStarted && joinRequests.length > 0 && (
               <button
                 type="button"
-                onClick={() => acceptJoin().catch((error) => addError(error.message, 'error'))}
+                onClick={() => acceptJoin(joinRequests[0]).catch((error) => addError(error.message, 'error'))}
                 disabled={connecting}
                 className="rounded-full bg-emerald-600 px-5 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
               >
-                Accept patient in room
+                {joinRequests[0]?.payload?.mediaMode === 'audio' ? 'Accept voice call' : 'Accept patient in room'}
               </button>
             )}
             <button
@@ -874,25 +985,25 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
               disabled={connecting || callStarted}
               className="rounded-full bg-brand-700 px-5 py-3 text-sm font-semibold text-white hover:bg-brand-600 disabled:opacity-50"
             >
-              {callStarted ? 'Room open' : connecting ? 'Opening...' : 'Open Video Room'}
+              {callStarted ? (audioOnlyMode ? 'Voice room open' : 'Room open') : connecting ? 'Opening...' : 'Open Video Room'}
             </button>
             {callStarted && (
               <>
                 <button type="button" onClick={toggleAudio} className="rounded-full bg-slate-900 px-5 py-3 text-sm font-semibold text-white hover:bg-slate-800">
                   {audioMuted ? 'Unmute' : 'Mute'}
                 </button>
-                <button type="button" onClick={toggleVideo} className="rounded-full bg-slate-900 px-5 py-3 text-sm font-semibold text-white hover:bg-slate-800">
+                {!audioOnlyMode && <button type="button" onClick={toggleVideo} className="rounded-full bg-slate-900 px-5 py-3 text-sm font-semibold text-white hover:bg-slate-800">
                   {videoMuted ? 'Camera on' : 'Camera off'}
-                </button>
+                </button>}
                 <button type="button" onClick={toggleRemoteAudio} className="rounded-full bg-slate-100 px-5 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-200">
                   {remoteAudioMuted ? 'Enable clear speaker' : 'Mute speaker'}
                 </button>
                 <button type="button" onClick={reconnectNow} className="rounded-full bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-700">
                   Reconnect
                 </button>
-                <button type="button" onClick={refreshFrontCamera} className="rounded-full bg-slate-100 px-5 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-200">
+                {!audioOnlyMode && <button type="button" onClick={refreshFrontCamera} className="rounded-full bg-slate-100 px-5 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-200">
                   Refresh camera
-                </button>
+                </button>}
                 <button type="button" onClick={handleManualEndCall} className="rounded-full bg-red-600 px-5 py-3 text-sm font-semibold text-white hover:bg-red-700">
                   End Call
                 </button>
@@ -907,7 +1018,7 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
         )}
         <div className="mt-4 grid gap-3 text-xs font-semibold text-slate-600 sm:grid-cols-3">
           <div className="rounded-2xl bg-slate-50 px-4 py-3 ring-1 ring-slate-100">
-            Camera quality: <span className="text-slate-900">{networkMode}</span>
+            Media mode: <span className="text-slate-900">{audioOnlyMode ? 'audio only' : networkMode}</span>
           </div>
           <div className="rounded-2xl bg-slate-50 px-4 py-3 ring-1 ring-slate-100">
             Relay support: <span className={turnConfigured ? 'text-emerald-700' : 'text-amber-700'}>{turnConfigured ? 'TURN enabled' : 'STUN only'}</span>
@@ -918,7 +1029,21 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[1.35fr_0.65fr]">
+      {audioOnlyMode ? (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <video ref={remoteVideoRef} autoPlay playsInline muted={remoteAudioEnhanced || remoteAudioMuted} className="hidden" aria-hidden="true" />
+          <div className="rounded-3xl bg-slate-950 p-8 text-center text-white shadow-xl shadow-slate-200/50">
+            <p className="text-xs font-black uppercase tracking-[0.18em] text-cyan-200">Remote participant</p>
+            <p className="mt-3 text-lg font-bold">{remoteSeen ? 'Connected' : 'Waiting to connect'}</p>
+            <p className="mt-2 text-sm text-slate-300">{connectionState} · ICE {iceState}</p>
+          </div>
+          <div className="rounded-3xl bg-slate-100 p-8 text-center text-slate-900 shadow-xl shadow-slate-200/50">
+            <p className="text-xs font-black uppercase tracking-[0.18em] text-brand-700">Your microphone</p>
+            <p className="mt-3 text-lg font-bold">{audioMuted ? 'Muted' : 'Microphone is on'}</p>
+            <p className="mt-2 text-sm text-slate-600">You can keep using the consultation chat during the call.</p>
+          </div>
+        </div>
+      ) : <div className="grid gap-4 lg:grid-cols-[1.35fr_0.65fr]">
         <div className="overflow-hidden rounded-3xl bg-slate-950 shadow-xl shadow-slate-200/50 ring-1 ring-slate-800">
           <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 text-sm font-semibold text-white">
             <span>Remote participant</span>
@@ -932,7 +1057,7 @@ function VideoChatPanel({ consultationId, userId, userType, patientId, doctorId,
           <div className="border-b border-white/10 px-4 py-3 text-sm font-semibold text-white">You</div>
           <video ref={localVideoRef} autoPlay playsInline muted className="aspect-video w-full bg-slate-950 object-cover" />
         </div>
-      </div>
+      </div>}
     </div>
   )
 }

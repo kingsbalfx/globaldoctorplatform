@@ -1,4 +1,4 @@
-import { API_BASE, PRODUCTION_ORIGIN } from './apiBase'
+import { API_BASE } from './apiBase'
 
 function unique(values) {
   return [...new Set(values.filter(Boolean).map((value) => String(value).replace(/\/+$/, '')))]
@@ -6,8 +6,7 @@ function unique(values) {
 
 export function getApiBaseCandidates() {
   const sameOrigin = typeof window !== 'undefined' ? window.location.origin : ''
-  const isLocalPage = /localhost|127\.0\.0\.1/i.test(sameOrigin)
-  return unique([API_BASE, PRODUCTION_ORIGIN, isLocalPage ? '' : sameOrigin])
+  return unique([API_BASE, sameOrigin])
 }
 
 export async function apiFetch(path, options = {}) {

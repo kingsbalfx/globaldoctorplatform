@@ -94,12 +94,18 @@ export function downloadPrescription(prescription) {
   URL.revokeObjectURL(url)
 }
 
-function PrescriptionManager({ mode = 'list', patientId, patientName, doctor, consultationId, facilityId }) {
+function PrescriptionManager({ mode = 'list', patientId, patientName, doctor, consultationId, facilityId, sessionProof = '', facilitySessionProof = '' }) {
   const { addError } = useError()
   const [prescriptions, setPrescriptions] = useState([])
   const [medications, setMedications] = useState('')
   const [notes, setNotes] = useState('')
   const [loading, setLoading] = useState(false)
+
+  const actorHeaders = () => {
+    if (doctor?.id) return { 'x-actor-type': 'doctor', 'x-actor-id': doctor.id, 'x-session-proof': doctor.session_proof || '' }
+    if (facilityId && facilitySessionProof) return { 'x-actor-type': 'facility', 'x-actor-id': facilityId, 'x-session-proof': facilitySessionProof }
+    return { 'x-actor-type': 'patient', 'x-actor-id': patientId || '', 'x-session-proof': sessionProof }
+  }
 
   const loadPrescriptions = async () => {
     const params = new URLSearchParams()
@@ -107,7 +113,7 @@ function PrescriptionManager({ mode = 'list', patientId, patientName, doctor, co
     if (doctor?.id) params.set('doctorId', doctor.id)
     if (facilityId) params.set('facilityId', facilityId)
     if (consultationId) params.set('consultationId', consultationId)
-    const response = await apiFetch(`/api/prescriptions?${params.toString()}`)
+    const response = await apiFetch(`/api/prescriptions?${params.toString()}`, { headers: actorHeaders() })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(data.error || 'Failed to load prescriptions')
     setPrescriptions(Array.isArray(data.prescriptions) ? data.prescriptions : [])
@@ -130,7 +136,7 @@ function PrescriptionManager({ mode = 'list', patientId, patientName, doctor, co
     try {
       const response = await apiFetch('/api/prescriptions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...actorHeaders() },
         body: JSON.stringify({
           consultationId,
           patientId,

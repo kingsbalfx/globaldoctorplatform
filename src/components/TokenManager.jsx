@@ -8,7 +8,12 @@ function TokenManager({ patient, onTokensUpdated }) {
   const [subscription, setSubscription] = useState(null)
   const [showPurchase, setShowPurchase] = useState(false)
   const [purchaseUSD, setPurchaseUSD] = useState(10)
-  const [minSubscriptionUSD, setMinSubscriptionUSD] = useState(10)
+  const [minimumPurchaseUSD, setMinimumPurchaseUSD] = useState(10)
+  const [purchaseRates, setPurchaseRates] = useState({ first: 10, repeat: 7.5 })
+  const [subscriptionPlans, setSubscriptionPlans] = useState({
+    monthly: { priceUSD: 50, tokensIncluded: 500, durationDays: 30 },
+    yearly: { priceUSD: 500, tokensIncluded: 6000, durationDays: 365 },
+  })
   const [loading, setLoading] = useState(false)
   const [hasPurchasedBefore, setHasPurchasedBefore] = useState(false)
   const [pendingPurchase, setPendingPurchase] = useState(null)
@@ -26,7 +31,16 @@ function TokenManager({ patient, onTokensUpdated }) {
       const response = await apiFetch(`/api/settings`)
       if (response.ok) {
         const data = await readApiJson(response)
-        setMinSubscriptionUSD(data.settings.minimumSubscriptionUSD || 10)
+        const settings = data.settings || {}
+        setMinimumPurchaseUSD(Number(settings.patientMinimumDepositUSD) || 10)
+        setPurchaseUSD((current) => Math.max(Number(current) || 0, Number(settings.patientMinimumDepositUSD) || 10))
+        setPurchaseRates({
+          first: Number(settings.tokenPerUSDFirstPurchase) || 10,
+          repeat: Number(settings.tokenPerUSDRepeatPurchase) || 7.5,
+        })
+        if (data.subscriptionPlans?.monthly && data.subscriptionPlans?.yearly) {
+          setSubscriptionPlans(data.subscriptionPlans)
+        }
       }
     } catch (error) {
       console.error('Failed to fetch settings:', error)
@@ -35,14 +49,18 @@ function TokenManager({ patient, onTokensUpdated }) {
 
   const fetchTokenBalance = async () => {
     try {
-      const response = await apiFetch(`/api/patients/${patient.id}/tokens`)
+      const response = await apiFetch(`/api/patients/${patient.id}/tokens`, {
+        headers: { 'x-session-proof': patient.session_proof || '' },
+      })
       if (response.ok) {
         const data = await readApiJson(response)
         setTokens(data.tokens || 0)
-        const historyRes = await apiFetch(`/api/patients/${patient.id}/tokens/history`).catch(() => null)
+        const historyRes = await apiFetch(`/api/patients/${patient.id}/tokens/history`, {
+          headers: { 'x-session-proof': patient.session_proof || '' },
+        }).catch(() => null)
         if (historyRes?.ok) {
           const historyData = await readApiJson(historyRes)
-          setHasPurchasedBefore((historyData.transactions || []).some(t => (t.transaction_type || t.type) === 'purchase'))
+          setHasPurchasedBefore(historyData.hasPurchasedBefore ?? (historyData.transactions || []).some(t => (t.transaction_type || t.type) === 'purchase'))
         }
         onTokensUpdated?.(data.tokens || 0)
       }
@@ -53,7 +71,9 @@ function TokenManager({ patient, onTokensUpdated }) {
 
   const fetchSubscription = async () => {
     try {
-      const response = await apiFetch(`/api/patients/${patient.id}/subscription`)
+      const response = await apiFetch(`/api/patients/${patient.id}/subscription`, {
+        headers: { 'x-session-proof': patient.session_proof || '' },
+      })
       if (response.ok) {
         const data = await readApiJson(response)
         setSubscription(data.subscription)
@@ -66,10 +86,13 @@ function TokenManager({ patient, onTokensUpdated }) {
   const handlePurchaseTokens = async () => {
     setLoading(true)
     try {
-      const amountUSD = Math.max(10, Math.round(Number(purchaseUSD) || 10))
+      const amountUSD = Number(purchaseUSD)
+      if (!Number.isInteger(amountUSD) || amountUSD < minimumPurchaseUSD || amountUSD > 10000) {
+        throw new Error(`Enter a whole USD amount from $${minimumPurchaseUSD} to $10,000.`)
+      }
       const response = await apiFetch(`/api/patients/${patient.id}/tokens/purchase/initialize`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-session-proof': patient.session_proof || '' },
         body: JSON.stringify({
           amountUSD,
           email: patient.email,
@@ -93,6 +116,9 @@ function TokenManager({ patient, onTokensUpdated }) {
       setPendingPurchase({
         reference: result.reference,
         tokensExpected: result.tokensExpected,
+        amountUSD: result.amountUSD,
+        koraAmount: result.koraAmount,
+        currency: result.currency,
         checkoutUrl: isApiUrl ? '' : checkoutUrl,
       })
 
@@ -108,7 +134,9 @@ function TokenManager({ patient, onTokensUpdated }) {
     if (!pendingPurchase?.reference) return
     try {
       setLoading(true)
-      const response = await apiFetch(`/api/payments/kora/verify/${encodeURIComponent(pendingPurchase.reference)}`)
+      const response = await apiFetch(`/api/payments/kora/verify/${encodeURIComponent(pendingPurchase.reference)}`, {
+        headers: { 'x-actor-type': 'patient', 'x-actor-id': patient.id, 'x-session-proof': patient.session_proof || '' },
+      })
       const data = await readApiJson(response)
       if (!response.ok) throw new Error(data.error || 'Failed to verify payment')
 
@@ -118,6 +146,7 @@ function TokenManager({ patient, onTokensUpdated }) {
       }
 
       await fetchTokenBalance()
+      await fetchSubscription()
       setPendingPurchase(null)
       setShowPurchase(false)
       addError('Tokens credited successfully.', 'success')
@@ -134,15 +163,11 @@ function TokenManager({ patient, onTokensUpdated }) {
       const subscriptionData = {
         plan,
         patientId: patient.id,
-        price: plan === 'monthly' ? 50 : plan === 'yearly' ? 500 : Math.max(10, Math.round(Number(purchaseUSD) || minSubscriptionUSD)),
-        tokensIncluded: plan === 'monthly' ? 500 : plan === 'yearly' ? 6000 : Math.max(10, Math.round(Number(purchaseUSD) || minSubscriptionUSD)) * 10,
-        email: patient.email,
-        name: patient.name,
       }
 
       const response = await apiFetch(`/api/subscriptions`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-session-proof': patient.session_proof || '' },
         body: JSON.stringify(subscriptionData),
       })
 
@@ -161,7 +186,11 @@ function TokenManager({ patient, onTokensUpdated }) {
 
       setPendingPurchase({
         reference: result.reference,
-        tokensExpected: result.tokensExpected || result.tokensIncluded || subscriptionData.tokensIncluded,
+        plan,
+        tokensExpected: result.tokensExpected || result.tokensIncluded || subscriptionPlans[plan]?.tokensIncluded,
+        amountUSD: result.amountUSD,
+        koraAmount: result.koraAmount,
+        currency: result.currency,
         checkoutUrl: isApiUrl ? '' : checkoutUrl,
       })
       setShowPurchase(true)
@@ -182,6 +211,11 @@ function TokenManager({ patient, onTokensUpdated }) {
   }
 
   const tokenStatus = getTokenStatus()
+  const purchasePresets = [...new Set([
+    minimumPurchaseUSD,
+    Math.max(minimumPurchaseUSD, 20),
+    Math.max(minimumPurchaseUSD, 50),
+  ].filter((amount) => Number.isInteger(amount) && amount <= 10000))]
 
   return (
     <div className="bg-white rounded-3xl shadow-xl p-6">
@@ -206,7 +240,7 @@ function TokenManager({ patient, onTokensUpdated }) {
 
       {subscription && (
         <div className="bg-slate-50 rounded-2xl p-4 mb-6">
-          <h3 className="font-semibold text-slate-900 mb-2">Active Subscription</h3>
+          <h3 className="font-semibold text-slate-900 mb-2">Active Prepaid Plan</h3>
           <div className="flex justify-between items-center">
             <span className="text-slate-600 capitalize">{subscription.plan} Plan</span>
             <span className="text-sm text-slate-500">
@@ -217,55 +251,58 @@ function TokenManager({ patient, onTokensUpdated }) {
       )}
 
       <div className="space-y-4">
-        <h3 className="font-semibold text-slate-900">Subscription Plans</h3>
+        <h3 className="font-semibold text-slate-900">Prepaid Plans</h3>
         <div className="grid md:grid-cols-3 gap-4">
           <div className="border border-slate-200 rounded-2xl p-4 hover:border-brand-300 transition">
             <h4 className="font-semibold text-slate-900">Pay-per-Use</h4>
-            <p className="text-sm text-slate-600 mt-1">Choose your amount, minimum $10</p>
+            <p className="text-sm text-slate-600 mt-1">One-time token purchase. Minimum ${minimumPurchaseUSD}; maximum $10,000.</p>
             <input
               type="number"
-              min="10"
+              min={minimumPurchaseUSD}
+              max="10000"
               step="1"
               value={purchaseUSD}
               onChange={(event) => setPurchaseUSD(event.target.value)}
               className="mt-3 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-brand-500"
             />
-            <p className="text-lg font-bold text-brand-700 mt-2">${Math.max(10, Number(purchaseUSD) || minSubscriptionUSD)}</p>
+            <p className="text-lg font-bold text-brand-700 mt-2">
+              ${Number(purchaseUSD) || minimumPurchaseUSD} · approximately {Math.round((Number(purchaseUSD) || minimumPurchaseUSD) * (hasPurchasedBefore ? purchaseRates.repeat : purchaseRates.first))} tokens
+            </p>
             <button
               type="button"
-              onClick={() => handleSubscribe('payperuse')}
+              onClick={handlePurchaseTokens}
               disabled={loading}
               className="w-full mt-3 bg-slate-100 text-slate-700 py-2 px-4 rounded-2xl text-sm font-semibold hover:bg-slate-200 transition disabled:opacity-50"
             >
-              Subscribe
+              Buy tokens
             </button>
           </div>
 
           <div className="border border-slate-200 rounded-2xl p-4 hover:border-brand-300 transition">
             <h4 className="font-semibold text-slate-900">Monthly</h4>
-            <p className="text-sm text-slate-600 mt-1">500 tokens/month</p>
-            <p className="text-lg font-bold text-brand-700 mt-2">$50</p>
+            <p className="text-sm text-slate-600 mt-1">{subscriptionPlans.monthly.tokensIncluded} tokens for {subscriptionPlans.monthly.durationDays} days. One-time payment; renew manually.</p>
+            <p className="text-lg font-bold text-brand-700 mt-2">${subscriptionPlans.monthly.priceUSD}</p>
             <button
               type="button"
               onClick={() => handleSubscribe('monthly')}
-              disabled={loading}
+              disabled={loading || Boolean(subscription)}
               className="w-full mt-3 bg-brand-700 text-white py-2 px-4 rounded-2xl text-sm font-semibold hover:bg-brand-600 transition disabled:opacity-50"
             >
-              Subscribe
+              {subscription ? 'Plan active' : 'Buy monthly plan'}
             </button>
           </div>
 
           <div className="border border-slate-200 rounded-2xl p-4 hover:border-brand-300 transition">
             <h4 className="font-semibold text-slate-900">Yearly</h4>
-            <p className="text-sm text-slate-600 mt-1">6000 tokens/year</p>
-            <p className="text-lg font-bold text-brand-700 mt-2">$500</p>
+            <p className="text-sm text-slate-600 mt-1">{subscriptionPlans.yearly.tokensIncluded} tokens for {subscriptionPlans.yearly.durationDays} days. One-time payment; renew manually.</p>
+            <p className="text-lg font-bold text-brand-700 mt-2">${subscriptionPlans.yearly.priceUSD}</p>
             <button
               type="button"
               onClick={() => handleSubscribe('yearly')}
-              disabled={loading}
+              disabled={loading || Boolean(subscription)}
               className="w-full mt-3 bg-green-600 text-white py-2 px-4 rounded-2xl text-sm font-semibold hover:bg-green-700 transition disabled:opacity-50"
             >
-              Subscribe
+              {subscription ? 'Plan active' : 'Buy yearly plan'}
             </button>
           </div>
         </div>
@@ -274,7 +311,7 @@ function TokenManager({ patient, onTokensUpdated }) {
       {showPurchase && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-3xl p-6 w-full max-w-md">
-            <h3 className="text-xl font-semibold text-slate-900 mb-4">Buy Tokens</h3>
+            <h3 className="text-xl font-semibold text-slate-900 mb-4">{pendingPurchase?.plan ? 'Prepaid plan payment' : 'Buy Tokens'}</h3>
 
             <div className="space-y-4">
               {pendingPurchase ? (
@@ -282,6 +319,14 @@ function TokenManager({ patient, onTokensUpdated }) {
                   <p className="text-sm text-slate-700 font-semibold">Payment started</p>
                   <p className="text-xs text-slate-500 mt-1">Reference: {pendingPurchase.reference}</p>
                   <p className="text-xs text-slate-500 mt-1">Expected tokens: {pendingPurchase.tokensExpected}</p>
+                  {Number.isFinite(Number(pendingPurchase.amountUSD)) && (
+                    <p className="text-xs text-slate-700 mt-2 font-semibold">
+                      ${Number(pendingPurchase.amountUSD).toFixed(2)} USD
+                      {pendingPurchase.currency && Number.isFinite(Number(pendingPurchase.koraAmount))
+                        ? ` · ${Number(pendingPurchase.koraAmount).toLocaleString()} ${pendingPurchase.currency}`
+                        : ''}
+                    </p>
+                  )}
                   <div className="flex gap-3 mt-4">
                     <button
                       type="button"
@@ -310,7 +355,7 @@ function TokenManager({ patient, onTokensUpdated }) {
                       Select Deposit Amount (USD)
                     </label>
                     <div className="grid grid-cols-3 gap-3">
-                      {[10, 20, 50].map(usd => (
+                      {purchasePresets.map(usd => (
                         <button
                           type="button"
                           key={usd}
@@ -327,12 +372,12 @@ function TokenManager({ patient, onTokensUpdated }) {
                     </div>
                     <input
                       type="number"
-                      min="10"
+                      min={minimumPurchaseUSD}
                       step="1"
                       value={purchaseUSD}
                       onChange={(event) => setPurchaseUSD(event.target.value)}
                       className="mt-3 w-full rounded-2xl border border-slate-200 px-4 py-3 text-sm outline-none focus:border-brand-500"
-                      placeholder="Enter custom amount"
+                      placeholder={`Enter an amount from $${minimumPurchaseUSD} to $10,000`}
                     />
                   </div>
 
@@ -340,15 +385,15 @@ function TokenManager({ patient, onTokensUpdated }) {
                     <div className="flex justify-between items-center">
                       <span className="text-slate-600">You will receive:</span>
                       <span className="font-semibold text-slate-900">
-                        {hasPurchasedBefore ? Math.max(10, Number(purchaseUSD) || 10) * 7.5 : Math.max(10, Number(purchaseUSD) || 10) * 10} tokens
+                        {Math.round(Math.max(minimumPurchaseUSD, Number(purchaseUSD) || minimumPurchaseUSD) * (hasPurchasedBefore ? purchaseRates.repeat : purchaseRates.first))} tokens
                       </span>
                     </div>
                     <div className="flex justify-between items-center mt-2">
                       <span className="text-slate-600">Price:</span>
-                      <span className="font-semibold text-brand-700">${Math.max(10, Number(purchaseUSD) || 10).toFixed(2)}</span>
+                      <span className="font-semibold text-brand-700">${Math.max(minimumPurchaseUSD, Number(purchaseUSD) || minimumPurchaseUSD).toFixed(2)}</span>
                     </div>
                     <p className="text-[10px] text-slate-400 mt-2 italic">
-                      {hasPurchasedBefore ? 'Repurchase rate: $10 = 75 tokens' : 'First-time bonus: $10 = 100 tokens!'}
+                      {hasPurchasedBefore ? `Repurchase rate: $1 = ${purchaseRates.repeat} tokens` : `First-time rate: $1 = ${purchaseRates.first} tokens`}
                     </p>
                   </div>
 

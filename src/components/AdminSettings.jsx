@@ -4,10 +4,10 @@ import { useError } from './ErrorHandler'
 
 function AdminSettings() {
   const { addError } = useError()
-  const [settings, setSettings] = useState({ minimumSubscriptionUSD: 5 })
+  const [settings, setSettings] = useState({ patientMinimumDepositUSD: 10 })
   const [onlineStatus, setOnlineStatus] = useState({ doctors: [], patients: [], emergencyRequests: [] })
   const [loading, setLoading] = useState(true)
-  const [minPrice, setMinPrice] = useState(settings.minimumSubscriptionUSD)
+  const [minPrice, setMinPrice] = useState(settings.patientMinimumDepositUSD)
 
   useEffect(() => {
     fetchAdminSettings()
@@ -20,7 +20,7 @@ function AdminSettings() {
       if (!response.ok) throw new Error('Failed to load settings')
       const data = await readApiJson(response)
       setSettings(data.settings)
-      setMinPrice(data.settings.minimumSubscriptionUSD)
+      setMinPrice(data.settings.patientMinimumDepositUSD)
     } catch (error) {
       console.error(error)
     }
@@ -44,7 +44,7 @@ function AdminSettings() {
       const response = await apiFetch(`/api/admin/settings`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ minimumSubscriptionUSD: Number(minPrice) }),
+        body: JSON.stringify({ patientMinimumDepositUSD: Number(minPrice) }),
       })
       if (!response.ok) {
         const error = await readApiJson(response)
@@ -64,10 +64,11 @@ function AdminSettings() {
         <h2 className="text-2xl font-semibold text-slate-900 mb-4">Platform Settings</h2>
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="rounded-3xl bg-slate-50 p-6">
-            <p className="text-sm text-slate-600">Minimum subscription cost in USD.</p>
+            <p className="text-sm text-slate-600">Minimum one-time token purchase in USD. Subscription plan prices are fixed separately.</p>
             <input
               type="number"
               min="1"
+              max="10000"
               step="1"
               value={minPrice}
               onChange={(e) => setMinPrice(e.target.value)}
@@ -77,13 +78,13 @@ function AdminSettings() {
               onClick={handleSaveSettings}
               className="mt-5 rounded-2xl bg-brand-700 px-5 py-3 text-sm font-semibold text-white hover:bg-brand-600"
             >
-              Save Minimum Subscription
+              Save Minimum Token Purchase
             </button>
           </div>
 
           <div className="rounded-3xl bg-slate-50 p-6">
-            <p className="text-sm text-slate-600">Current minimum subscription value used across the patient portal.</p>
-            <p className="mt-4 text-3xl font-semibold text-brand-700">${settings.minimumSubscriptionUSD}</p>
+            <p className="text-sm text-slate-600">Current minimum one-time token purchase accepted by the patient portal.</p>
+            <p className="mt-4 text-3xl font-semibold text-brand-700">${settings.patientMinimumDepositUSD}</p>
           </div>
         </div>
       </div>

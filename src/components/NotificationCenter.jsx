@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { apiFetch, readApiJson } from '../lib/apiFetch'
 
-function NotificationCenter({ userId, userType }) {
+function NotificationCenter({ userId, userType, sessionProof = '' }) {
   const [notifications, setNotifications] = useState([])
   const [loading, setLoading] = useState(false)
 
@@ -14,7 +14,9 @@ function NotificationCenter({ userId, userType }) {
   const loadNotifications = async () => {
     setLoading(true)
     try {
-      const response = await apiFetch(`/api/notifications?userId=${encodeURIComponent(userId)}&userType=${encodeURIComponent(userType)}`)
+      const response = await apiFetch(`/api/notifications?userId=${encodeURIComponent(userId)}&userType=${encodeURIComponent(userType)}`, {
+        headers: { 'x-actor-type': userType, 'x-actor-id': userId, 'x-session-proof': sessionProof },
+      })
       const data = await readApiJson(response)
       if (!response.ok) throw new Error(data.error || 'Failed to load notifications')
       setNotifications(data.notifications || [])
@@ -29,7 +31,7 @@ function NotificationCenter({ userId, userType }) {
     try {
       const response = await apiFetch(`/api/notifications/${notificationId}/read`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-actor-type': userType, 'x-actor-id': userId, 'x-session-proof': sessionProof },
       })
       if (!response.ok) throw new Error('Unable to mark notification read')
       await loadNotifications()

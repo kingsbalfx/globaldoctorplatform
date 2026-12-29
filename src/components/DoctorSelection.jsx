@@ -58,12 +58,16 @@ function DoctorSelection({ patient, onDoctorSelected, onInstantConsultation }) {
   const [specialty, setSpecialty] = useState('')
   const [showPurchase, setShowPurchase] = useState(false)
   const [purchaseUSD, setPurchaseUSD] = useState(10)
+  const [minimumPurchaseUSD, setMinimumPurchaseUSD] = useState(10)
+  const [purchaseRates, setPurchaseRates] = useState({ first: 10, repeat: 7.5 })
+  const [hasPurchasedBefore, setHasPurchasedBefore] = useState(false)
   const [purchaseLoading, setPurchaseLoading] = useState(false)
   const [startingConsultation, setStartingConsultation] = useState(false)
 
   useEffect(() => {
     void fetchDoctors()
     void fetchPatientTokens()
+    void fetchSettings()
     const timer = window.setInterval(() => {
       void fetchDoctors({ silent: true })
     }, 15 * 1000)
@@ -117,11 +121,40 @@ function DoctorSelection({ patient, onDoctorSelected, onInstantConsultation }) {
   const fetchPatientTokens = async () => {
     if (!patient?.id) return
     try {
-      const response = await apiFetch(`/api/patients/${encodeURIComponent(patient.id)}/tokens`)
+      const response = await apiFetch(`/api/patients/${encodeURIComponent(patient.id)}/tokens`, {
+        headers: { 'x-session-proof': patient.session_proof || '' },
+      })
       const data = await response.json().catch(() => ({}))
-      if (response.ok) setTokens(data.tokens || 0)
+      if (response.ok) {
+        setTokens(data.tokens || 0)
+        const historyResponse = await apiFetch(`/api/patients/${encodeURIComponent(patient.id)}/tokens/history`, {
+          headers: { 'x-session-proof': patient.session_proof || '' },
+        })
+        if (historyResponse.ok) {
+          const historyData = await historyResponse.json().catch(() => ({}))
+          setHasPurchasedBefore(historyData.hasPurchasedBefore ?? (historyData.transactions || []).some((transaction) => transaction.transaction_type === 'purchase'))
+        }
+      }
     } catch (error) {
       console.error('Failed to fetch tokens:', error)
+    }
+  }
+
+  const fetchSettings = async () => {
+    try {
+      const response = await apiFetch('/api/settings')
+      const data = await response.json().catch(() => ({}))
+      if (response.ok) {
+        const minimum = Number(data.settings?.patientMinimumDepositUSD) || 10
+        setMinimumPurchaseUSD(minimum)
+        setPurchaseUSD((current) => Math.max(Number(current) || 0, minimum))
+        setPurchaseRates({
+          first: Number(data.settings?.tokenPerUSDFirstPurchase) || 10,
+          repeat: Number(data.settings?.tokenPerUSDRepeatPurchase) || 7.5,
+        })
+      }
+    } catch (error) {
+      console.error('Failed to load token purchase settings:', error)
     }
   }
 
@@ -196,12 +229,16 @@ function DoctorSelection({ patient, onDoctorSelected, onInstantConsultation }) {
   }
 
   const handlePurchaseTokens = async () => {
-    const amountUSD = Math.max(10, Math.round(Number(purchaseUSD) || 10))
+    const amountUSD = Number(purchaseUSD)
+    if (!Number.isInteger(amountUSD) || amountUSD < minimumPurchaseUSD || amountUSD > 10000) {
+      addError(`Enter a whole USD amount from $${minimumPurchaseUSD} to $10,000.`, 'warning')
+      return
+    }
     setPurchaseLoading(true)
     try {
       const response = await apiFetch(`/api/patients/${encodeURIComponent(patient.id)}/tokens/purchase/initialize`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-session-proof': patient.session_proof || '' },
         body: JSON.stringify({
           amountUSD,
           email: patient.email,
@@ -269,10 +306,10 @@ function DoctorSelection({ patient, onDoctorSelected, onInstantConsultation }) {
           <div className="rounded-2xl border border-teal-100 bg-white p-5 shadow-sm">
             <div className="grid gap-4 md:grid-cols-[1fr_auto_auto] md:items-end">
               <label className="text-sm font-semibold text-slate-700">
-                Token purchase amount (minimum $10)
+                Token purchase amount (minimum ${minimumPurchaseUSD})
                 <input
                   type="number"
-                  min="10"
+                  min={minimumPurchaseUSD}
                   step="1"
                   value={purchaseUSD}
                   onChange={(event) => setPurchaseUSD(event.target.value)}
@@ -280,7 +317,7 @@ function DoctorSelection({ patient, onDoctorSelected, onInstantConsultation }) {
                 />
               </label>
               <div className="rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-700">
-                Expected: <span className="font-bold text-slate-950">{Math.max(10, Number(purchaseUSD) || 10) * 10} tokens</span>
+                Expected: <span className="font-bold text-slate-950">{Math.round(Math.max(minimumPurchaseUSD, Number(purchaseUSD) || minimumPurchaseUSD) * (hasPurchasedBefore ? purchaseRates.repeat : purchaseRates.first))} tokens</span>
               </div>
               <button
                 type="button"

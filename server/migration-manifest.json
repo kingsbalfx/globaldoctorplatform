@@ -1,0 +1,60 @@
+﻿{
+    "schemaVersion":  1,
+    "migrations":  [
+                       {
+                           "id":  "core-full-repair",
+                           "file":  "SUPABASE_FULL_REPAIR_SCHEMA.sql",
+                           "sha256":  "1d6f4a933183c4c81fd36ac8b63c87fb7c3ab8d091e0c67c8cd4025d90d1ccea"
+                       },
+                       {
+                           "id":  "phase1-5-consolidated",
+                           "file":  "server/SUPABASE_PHASE1_TO_PHASE5.sql",
+                           "sha256":  "dc5bc9e1ca06f875ddb6f33a72c0a6b58627d4f2d552d50f7c4259ef77e9970e"
+                       },
+                       {
+                           "id":  "phase1-5-hardening",
+                           "file":  "server/phase1-to-phase5-hardening.sql",
+                           "sha256":  "2160cad6e7b3c7147bda413b555d991375c0ac2a4f326c87aa889626d1820b7b"
+                       },
+                       {
+                           "id":  "phase3-hospital-phc",
+                           "file":  "server/phase3-hospital-phc.sql",
+                           "sha256":  "e3143d6fd31c50bcbf8a87d725286ce4088946b08022ba7093e13451876873f6"
+                       },
+                       {
+                           "id":  "consultation-chat-audio",
+                           "file":  "server/consultation-chat-audio.sql",
+                           "sha256":  "13fb29277fbddcddb7652b6cdfff1f41378b26ea2cf4ac4c052543a9c4063539"
+                       },
+                       {
+                           "id":  "phase3-phc-workflows",
+                           "file":  "server/phase3-phc-workflows.sql",
+                           "sha256":  "61f452926e97991e98f7b8874516470619199625070fd477f32c8b539a6d66d7"
+                       },
+                       {
+                           "id":  "consultation-vitals-phase3",
+                           "file":  "server/consultation-vitals-phase3.sql",
+                           "sha256":  "25fbbcdd43d1fb362f80210c25b19f9bc3feae9edfc2f54377be5504e6959134"
+                       },
+                       {
+                           "id":  "platform-shared-rate-limits",
+                           "file":  "server/platform-rate-limit.sql",
+                           "sha256":  "2bf5e46333b0403153d0f875d2d3e8efbb9837ebc8d6a099e61f13ca31557e30"
+                       },
+                       {
+                           "id":  "token-payment-atomic",
+                           "file":  "server/token-payment-atomic.sql",
+                           "sha256":  "c91899b46333be8e82cc15b0a68f4526fc1b545fd859114eba9fbd8c32ed7381"
+                       },
+                       {
+                           "id":  "health-ai-token-billing",
+                           "file":  "server/HEALTH_AI_REGISTERED_TOKENS.sql",
+                           "sha256":  "220b110de081ed4ab21030d508e4332fe3015a041308aa3138589a3dad97a778"
+                       },
+                       {
+                           "id":  "phase6-campaign-medication-safety",
+                           "file":  "server/phase6-campaign-medication-safety.sql",
+                           "sha256":  "f0c3a6e3ad96d4e229b81e2d46b9004bc25bc9f441759361abb7b9d1153dbc42"
+                       }
+                   ]
+}

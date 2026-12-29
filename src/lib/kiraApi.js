@@ -34,11 +34,15 @@ export async function submitReview(reviewData) {
   return response.json()
 }
 
-export async function createPaymentSession(paymentData) {
+export async function createPaymentSession(paymentData, patient) {
+  const patientId = String(patient?.id || paymentData?.patientId || paymentData?.metadata?.patientId || paymentData?.metadata?.patient_id || '')
+  const sessionProof = String(patient?.session_proof || paymentData?.sessionProof || '')
+  const requestBody = { ...(paymentData || {}) }
+  delete requestBody.sessionProof
   const response = await apiFetch(`/api/payments/kora/initialize`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(paymentData),
+    headers: { 'Content-Type': 'application/json', 'x-actor-type': 'patient', 'x-actor-id': patientId, 'x-session-proof': sessionProof },
+    body: JSON.stringify(requestBody),
   })
 
   if (!response.ok) {

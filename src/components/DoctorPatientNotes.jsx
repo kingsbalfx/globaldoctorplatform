@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { apiFetch } from '../lib/apiFetch'
 import { useError } from './ErrorHandler'
 
-function DoctorPatientNotes({ patientId, doctorId, consultationId }) {
+function DoctorPatientNotes({ patientId, doctorId, consultationId, sessionProof = '' }) {
   const { addError } = useError()
   const [notes, setNotes] = useState([])
   const [diagnosis, setDiagnosis] = useState('')
@@ -15,7 +15,9 @@ function DoctorPatientNotes({ patientId, doctorId, consultationId }) {
     if (!patientId) return
     setLoading(true)
     try {
-      const response = await apiFetch(`/api/patients/${encodeURIComponent(patientId)}/clinical-notes`)
+      const response = await apiFetch(`/api/patients/${encodeURIComponent(patientId)}/clinical-notes`, {
+        headers: { 'x-actor-type': 'doctor', 'x-actor-id': doctorId, 'x-session-proof': sessionProof },
+      })
       const data = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(data.error || 'Failed to load clinical notes')
       setNotes(Array.isArray(data.notes) ? data.notes : [])
@@ -41,7 +43,7 @@ function DoctorPatientNotes({ patientId, doctorId, consultationId }) {
     try {
       const response = await apiFetch(`/api/patients/${encodeURIComponent(patientId)}/clinical-notes`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-actor-type': 'doctor', 'x-actor-id': doctorId, 'x-session-proof': sessionProof },
         body: JSON.stringify({
           doctorId,
           consultationId,

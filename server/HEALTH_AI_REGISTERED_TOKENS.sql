@@ -246,3 +246,15 @@ GRANT EXECUTE ON FUNCTION public.gd_charge_health_ai_tokens(TEXT, TEXT, NUMERIC,
 NOTIFY pgrst, 'reload schema';
 
 COMMIT;
+CREATE TABLE IF NOT EXISTS public.gd_schema_migrations (
+  migration_id TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  source_sha256 TEXT,
+  applied_by TEXT NOT NULL DEFAULT current_user
+);
+ALTER TABLE public.gd_schema_migrations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL PRIVILEGES ON TABLE public.gd_schema_migrations FROM PUBLIC, anon, authenticated;
+GRANT ALL PRIVILEGES ON TABLE public.gd_schema_migrations TO service_role;
+
+INSERT INTO public.gd_schema_migrations (migration_id)
+VALUES ('health-ai-token-billing') ON CONFLICT (migration_id) DO NOTHING;

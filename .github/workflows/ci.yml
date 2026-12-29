@@ -20,6 +20,8 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
+      - name: Verify database migration checksums
+        run: npm run verify:migrations
       - name: Run automated tests
         run: npm test
       - name: Build production frontend

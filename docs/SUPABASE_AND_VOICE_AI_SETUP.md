@@ -1,14 +1,37 @@
 # GlobalDoctorConnect: Supabase and Voice Support Setup
 
-This document explains the database migration and runtime settings needed for the Phase 1–5 workflows, assigned support staff, patient-facing Health AI, platform support AI, and browser-based voice input/output.
+The Section 3 marketplace, consultation/video/audio, Kora payment, facility and support surfaces are the primary core platform. Phase 1–6 workflows use those shared records. This document explains the ordered database migration and runtime settings.
 
 ## 1. Database migration
 
-First run `SUPABASE_FULL_REPAIR_SCHEMA.sql` from the repository root only if this Supabase project does not already have the core platform tables. Then run the consolidated Phase 1–5 migration in the Supabase SQL Editor:
+For a fresh database, run the SQL files below in order. For an existing installation, first compare current tables/functions to the core repair schema and run only approved additive migrations. Each applied file records a service-only migration ID in `gd_schema_migrations`.
+
+1. `SUPABASE_FULL_REPAIR_SCHEMA.sql` (core platform schema)
+2. `server/SUPABASE_PHASE1_TO_PHASE5.sql`
+3. `server/phase3-hospital-phc.sql` (idempotent Phase 3 base; its tables also ship in the consolidated migration)
+4. `server/consultation-chat-audio.sql`
+5. `server/phase3-phc-workflows.sql` (required facility PHC workflows)
+6. `server/consultation-vitals-phase3.sql` (required consultation vitals and signaling)
+7. `server/platform-rate-limit.sql`
+8. `server/token-payment-atomic.sql` (required token purchases and prepaid plans)
+9. `server/HEALTH_AI_REGISTERED_TOKENS.sql` (optional paid AI billing)
+10. `server/phase6-campaign-medication-safety.sql` (required Phase 6 campaign schema and medication screening)
+
+For an existing installation that already has Phase 1–5 base tables, apply `server/phase1-to-phase5-hardening.sql` only if that hardening path is still missing. Do not use it instead of the consolidated migration when the base feature tables do not exist. Run SQL in the Supabase SQL Editor and inspect the target database before applying the core repair file.
+
+The consolidated Phase 1–5 migration is:
 
 `server/SUPABASE_PHASE1_TO_PHASE5.sql`
 
 Run it after the existing core platform schema at the repository root: `SUPABASE_FULL_REPAIR_SCHEMA.sql` (patients, doctors, facilities, appointments, and other main platform tables). It creates the Phase 1–5 feature tables, the legacy prescription compatibility table, support tickets/files/messages/notifications, secure staff access-token/session tables, and Phase 5 AI summary tables.
+
+The migration ledger is available to the service role only. `/api/health` returns `503` with `missingRequired` when the core, Phase 1–5, PHC, consultation media/vitals, shared rate-limit, atomic token-payment or Phase 6 campaign migration IDs are absent. Optional AI billing is reported separately. CI checks the SHA-256 values in `server/migration-manifest.json` with `npm run verify:migrations`; the database ledger records migration IDs and application timestamps.
+
+Phase 3 facility routes require a signed facility session and scope each patient and workflow query to that facility. The live consultation vital transaction validates the signed patient, doctor or facility participant, writes the shared `vital_parameters` row, and inserts a durable `vitals_update` signal in the same database transaction.
+
+Phase 6 dispatch uses the doctor or patient phone only after explicit channel opt-in. Configure `TERMII_WEBHOOK_SECRET` for `/api/health/campaign-delivery-receipt` and `/api/health/campaign-opt-out`; both endpoints require the secret header. Vercel invokes `/api/health/campaign-delivery-worker` every five minutes with `CRON_SECRET` to process due work and retry transient provider failures up to the delivery row's attempt cap.
+
+Token purchases use whole USD amounts from the configured minimum through $10,000. The monthly prepaid plan costs $50 for 500 tokens and lasts 30 days; the yearly prepaid plan costs $500 for 6,000 tokens and lasts 365 days. These are one-time payments with manual renewal; recurring billing is not configured. The server owns both plan prices and token awards. Set `KORA_CHARGE_CURRENCY` to `NGN` or `USD` and set `KORA_USD_EXCHANGE_RATE` to the current NGN per USD rate. Token checkout fails closed when the rate is missing, non-numeric, or not positive. Kora's server-side charge lookup must report the matching reference, currency, and exact expected amount before a wallet can be credited.
 
 For the paid Advanced Clinical AI feature, run this additional migration after the core schema and Phase 1–5 migration:
 
@@ -102,7 +125,7 @@ Browser speech recognition and speech synthesis are not available in every brows
 
 This release includes a paid, registered-account clinical decision-support mode for patients and approved doctors. It is **not** a clinically validated medical-grade diagnostic system or autonomous prescribing system, emergency service, or live drug-interaction checker. The doctor interface may draft prescription wording for clinician review, but it does not issue, sign, save, or transmit a prescription. It does not currently retrieve from a verified, continuously updated clinical guideline, formulary, or drug-monograph database. The AI prompt alone cannot make medical answers complete or clinically authoritative.
 
-The health API sends recent chat turns as conversation context and sets `store: false` in its OpenAI Responses API request. This route does not write the chat transcript to Supabase. A basic 12-requests-per-minute throttle is applied per observed IP within each warm serverless process. It is best-effort only: serverless instances do not share this in-memory counter, and forwarded IP headers must be verified at the hosting edge. Add a durable distributed rate limiter, abuse monitoring, and an explicit service budget before public production use. This does not replace a full privacy notice, vendor data-processing review, access-control assessment, or retention policy.
+The health API sends recent chat turns as conversation context and sets `store: false` in its OpenAI Responses API request. This route does not write the chat transcript to Supabase. Support/assistant, chat, audio-upload, video-signal and ICE configuration endpoints use a database-backed shared rate limiter. The limiter hashes observed client IP and actor identifiers before storing keys and fails closed if its database function is unavailable. Configure and verify forwarded client IP handling at the hosting edge, review thresholds under real traffic, and monitor database rate-limit table growth. This does not replace a full privacy notice, vendor data-processing review, access-control assessment, abuse monitoring, service budget or retention policy.
 
 Before the Health AI is used for real clinical decision-making, complete all of the following:
 - Have licensed doctors and pharmacists review and approve the scope, symptom escalation rules, medicine content, and patient-facing language.
@@ -157,4 +180,4 @@ Before production patient use:
 - Test medication, lab, consultation-summary, and Health Passport reads against real migrated test records.
 - Apply reviewed RLS policies, MFA, and admin authentication before production PHI is enabled.
 
-A successful Vercel build only verifies the frontend/serverless bundle. It does not prove Supabase migrations, email credentials, OpenAI credentials, storage policy, clinical safety, or regulatory compliance are configured correctly.
+A successful Vercel build only verifies the frontend/serverless bundle. It does not prove Supabase migrations, email credentials, OpenAI credentials, storage policy, clinical safety, or regulatory compliance are configured correctly. Consultation audio notes require the private `consultation-audio` bucket migration. Voice calls use the same WebRTC consultation panel as video, so both users need working browser media permissions and network connectivity; TURN should be configured for restrictive networks.

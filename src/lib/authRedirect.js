@@ -1,14 +1,15 @@
-const PRODUCTION_ORIGIN = 'https://globaldoctorplattform.vercel.app'
+const PRODUCTION_ORIGIN = 'https://globaldoctorplatform.vercel.app'
 
 export function getAppOrigin() {
   const envOrigin = String(import.meta.env.VITE_PUBLIC_APP_URL || '').trim().replace(/\/+$/, '')
   if (envOrigin) return envOrigin
 
-  if (typeof window === 'undefined') return PRODUCTION_ORIGIN
+  if (typeof window === 'undefined') return String(import.meta.env.VITE_PUBLIC_APP_URL || PRODUCTION_ORIGIN).replace(/\/+$/, '')
 
   const { origin, protocol } = window.location
   if (protocol === 'capacitor:' || protocol === 'ionic:') return PRODUCTION_ORIGIN
-  return origin || PRODUCTION_ORIGIN
+  if (origin && origin !== 'null') return origin
+  return PRODUCTION_ORIGIN
 }
 
 export function buildOAuthRedirectUrl({ role, next }) {

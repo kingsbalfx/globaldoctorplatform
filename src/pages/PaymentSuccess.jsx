@@ -54,7 +54,15 @@ function PaymentSuccess({ onNavigate }) {
       }
 
       try {
-        const response = await apiFetch(`/api/payments/kora/verify/${encodeURIComponent(reference)}`)
+        let storedPatient = null
+        try {
+          storedPatient = JSON.parse(window.localStorage.getItem('gd_patient_session') || 'null')
+        } catch {
+          storedPatient = null
+        }
+        const response = await apiFetch(`/api/payments/kora/verify/${encodeURIComponent(reference)}`, {
+          headers: { 'x-actor-type': 'patient', 'x-actor-id': storedPatient?.id || '', 'x-session-proof': storedPatient?.session_proof || '' },
+        })
         const data = await response.json().catch(() => ({}))
         if (!response.ok) {
           if (attempt < maxAttempts && [404, 425, 429, 500, 502, 503, 504].includes(response.status)) {
@@ -71,7 +79,11 @@ function PaymentSuccess({ onNavigate }) {
           const metadata = readPaymentMetadata(data.payment)
           const patientId = data.payment?.patient_id || metadata.patientId || metadata.patient_id
           if (patientId) {
-            const balanceResponse = await apiFetch(`/api/patients/${encodeURIComponent(patientId)}/tokens`).catch(() => null)
+            const balanceResponse = storedPatient?.id && String(storedPatient.id) === String(patientId)
+              ? await apiFetch(`/api/patients/${encodeURIComponent(patientId)}/tokens`, {
+                headers: { 'x-session-proof': storedPatient.session_proof || '' },
+              }).catch(() => null)
+              : null
             if (balanceResponse?.ok) {
               const balanceData = await balanceResponse.json().catch(() => ({}))
               if (Number.isFinite(Number(balanceData.tokens))) nextTokens = Number(balanceData.tokens)
@@ -80,7 +92,7 @@ function PaymentSuccess({ onNavigate }) {
           setTokens(nextTokens)
           if (patientId) {
             try {
-              const stored = JSON.parse(window.localStorage.getItem('gd_patient_session') || 'null')
+              const stored = storedPatient
               if (String(stored?.id || '') === String(patientId)) {
                 const nextPatient = { ...stored, tokens: nextTokens ?? stored.tokens ?? 0 }
                 window.localStorage.setItem('gd_patient_session', JSON.stringify(nextPatient))

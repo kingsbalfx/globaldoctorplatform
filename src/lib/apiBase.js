@@ -1,5 +1,3 @@
-export const PRODUCTION_ORIGIN = 'https://globaldoctorplatform.vercel.app'
-
 function normalizeApiBase(rawValue) {
   const value = String(rawValue || '').trim()
   if (!value) return ''
@@ -18,7 +16,10 @@ let apiBase = ''
 if (typeof window !== 'undefined' && import.meta.env.PROD && window.location.origin) {
   apiBase = window.location.origin
 } else {
-  apiBase = normalizeApiBase(import.meta.env.VITE_API_BASE) || PRODUCTION_ORIGIN
+  // Development stays on the current origin unless a local API origin is set.
+  // Never silently send a local build to the production telehealth API.
+  apiBase = normalizeApiBase(import.meta.env.VITE_API_BASE)
+    || (typeof window !== 'undefined' ? window.location.origin : '')
 }
 
-export const API_BASE = (apiBase || PRODUCTION_ORIGIN).replace(/\/+$/, '')
+export const API_BASE = String(apiBase || '').replace(/\/+$/, '')

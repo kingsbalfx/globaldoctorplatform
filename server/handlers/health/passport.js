@@ -1,25 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto'
-import { clean, db, jsonError, makeId, safeSelect, tryAudit } from '../_healthCore.js'
-
-function verifyActorSessionProof(proof, actorType, actorId) {
-  const secret = String(process.env.JWT_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
-  if (!secret || !proof) return false
-  const [payload, signature] = String(proof).split('.')
-  if (!payload || !signature) return false
-  const expected = createHmac('sha256', secret).update(payload).digest('base64url')
-  const providedBuffer = Buffer.from(signature)
-  const expectedBuffer = Buffer.from(expected)
-  if (providedBuffer.length !== expectedBuffer.length || !timingSafeEqual(providedBuffer, expectedBuffer)) return false
-  try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-    return parsed.purpose === 'actor_session'
-      && parsed.expiresAt > Date.now()
-      && String(parsed.actorType) === String(actorType)
-      && String(parsed.actorId) === String(actorId)
-  } catch {
-    return false
-  }
-}
+import { clean, db, getActorSession, jsonError, makeId, safeSelect, tryAudit } from '../_healthCore.js'
 
 function sanitizePatient(patient) {
   if (!patient || typeof patient !== 'object') return patient
@@ -113,12 +92,12 @@ export default async function handler(req, res) {
   const requestedPatientCode = clean(req.query?.patientCode, 160)
   if (!requestedPatientId && !requestedPatientCode) return jsonError(res, 400, 'patientId or patientCode is required.')
 
-  const actorType = clean(req.headers['x-actor-type'], 24)
-  const actorId = clean(req.headers['x-actor-id'], 160)
-  const sessionProof = clean(req.headers['x-session-proof'], 1200)
-  if (!['patient', 'doctor'].includes(actorType) || !actorId || !verifyActorSessionProof(sessionProof, actorType, actorId)) {
+  const actor = getActorSession(req)
+  if (!actor || !['patient', 'doctor'].includes(actor.type)) {
     return jsonError(res, 401, 'A valid patient or doctor session is required to access Health Passport records.')
   }
+  const actorType = actor.type
+  const actorId = actor.id
 
   const selectedPatient = await selectPatient(supabase, requestedPatientId, requestedPatientCode)
   const patient = selectedPatient.patient

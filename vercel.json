@@ -9,5 +9,8 @@
     "api/index.js": {
       "maxDuration": 30
     }
-  }
+  },
+  "crons": [
+    { "path": "/api/health/campaign-delivery-worker", "schedule": "*/5 * * * *" }
+  ]
 }

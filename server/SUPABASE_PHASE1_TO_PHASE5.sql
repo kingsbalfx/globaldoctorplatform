@@ -2038,3 +2038,14 @@ GRANT EXECUTE ON FUNCTION public.gd_create_medication_order_bundle(JSONB, JSONB,
 GRANT EXECUTE ON FUNCTION public.gd_create_consultation_summary_bundle(JSONB, JSONB) TO service_role;
 
 NOTIFY pgrst, 'reload schema';
+CREATE TABLE IF NOT EXISTS public.gd_schema_migrations (
+  migration_id TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  source_sha256 TEXT,
+  applied_by TEXT NOT NULL DEFAULT current_user
+);
+ALTER TABLE public.gd_schema_migrations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL PRIVILEGES ON TABLE public.gd_schema_migrations FROM PUBLIC, anon, authenticated;
+GRANT ALL PRIVILEGES ON TABLE public.gd_schema_migrations TO service_role;
+INSERT INTO public.gd_schema_migrations (migration_id)
+VALUES ('phase1-5-consolidated') ON CONFLICT (migration_id) DO NOTHING;

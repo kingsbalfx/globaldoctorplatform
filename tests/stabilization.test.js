@@ -50,8 +50,10 @@ test('admin files are persisted instead of mocked', () => {
 
 test('video signaling requires Supabase persistence', () => {
   assert.match(server, /video_signals/)
-  assert.match(server, /rememberFallbackVideoSignal/)
-  assert.match(server, /readFallbackVideoSignals/)
+  assert.match(server, /actorBelongsToConsultation\(req, room, senderId, senderType\)/)
+  assert.match(server, /Consultation signaling is temporarily unavailable/)
+  assert.doesNotMatch(server, /rememberFallbackVideoSignal/)
+  assert.doesNotMatch(server, /readFallbackVideoSignals/)
   assert.doesNotMatch(server, /stored in memory only/)
   assert.doesNotMatch(server, /videoSignalRooms/)
 })

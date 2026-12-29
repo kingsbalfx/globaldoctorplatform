@@ -53,6 +53,8 @@ function AdminDashboard({ doctor, onLogout }) {
   const [activeTab, setActiveTab] = useState('overview')
   const [doctorOnline, setDoctorOnline] = useState(Boolean(doctor?.isOnline || doctor?.is_online))
   const [updatingDoctorStatus, setUpdatingDoctorStatus] = useState(false)
+  const [doctorPhone, setDoctorPhone] = useState(doctor?.phone || '')
+  const [savingDoctorPhone, setSavingDoctorPhone] = useState(false)
   const adminSpecialty = doctor?.specialty || 'General Practitioner'
   const adminSpecialtyInfo = getSpecialtyInfo(adminSpecialty)
   const adminHeaderStyle = {
@@ -87,6 +89,26 @@ function AdminDashboard({ doctor, onLogout }) {
   const tokenToUsd = Number(financials?.settings?.tokenToUSD || 10)
   const minimumWithdrawalUsd = Number(financials?.settings?.doctorMinimumWithdrawalUSD || 5)
   const minimumWithdrawTokens = Math.max(1, Math.round(minimumWithdrawalUsd * tokenToUsd))
+
+  const saveDoctorPhone = async (event) => {
+    event.preventDefault()
+    setSavingDoctorPhone(true)
+    try {
+      const response = await apiFetch(`/api/doctors/${encodeURIComponent(doctor.id)}/contact-details`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'x-session-proof': doctor.session_proof || '' },
+        body: JSON.stringify({ phone: doctorPhone }),
+      })
+      const result = await readApiJson(response)
+      if (!response.ok) throw new Error(result.error || 'Could not save doctor phone number.')
+      setDoctorPhone(result.doctor?.phone || '')
+      addError('Doctor phone number saved. SMS and WhatsApp still require channel consent.', 'success')
+    } catch (error) {
+      addError(error.message || 'Could not save doctor phone number.', 'error')
+    } finally {
+      setSavingDoctorPhone(false)
+    }
+  }
 
   const loadConsultationPatients = async (limit = consultationPatientLimit, search = consultationPatientSearch) => {
     if (!doctor?.id) return
@@ -506,6 +528,14 @@ function AdminDashboard({ doctor, onLogout }) {
                     <p className="text-sm text-slate-500">Location</p>
                     <p className="text-lg font-semibold text-slate-900">{doctor.location}</p>
                   </div>
+                  <form onSubmit={saveDoctorPhone} className="rounded-3xl border border-slate-200 bg-slate-50 p-4">
+                    <label htmlFor="doctor-contact-phone" className="text-sm font-semibold text-slate-700">Phone for SMS / WhatsApp campaigns</label>
+                    <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                      <input id="doctor-contact-phone" type="tel" autoComplete="tel" value={doctorPhone} onChange={(event) => setDoctorPhone(event.target.value)} className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm" placeholder="+234 800 000 0000" />
+                      <button type="submit" disabled={savingDoctorPhone} className="rounded-xl bg-brand-700 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{savingDoctorPhone ? 'Saving…' : 'Save phone'}</button>
+                    </div>
+                    <p className="mt-2 text-xs text-slate-500">Campaigns use this number only when you separately opt in to the channel.</p>
+                  </form>
                   <div className="rounded-3xl bg-slate-50 p-4">
                     <p className="text-sm text-slate-500">License Number</p>
                     <p className="text-lg font-semibold text-slate-900">{doctor.licenseNumber}</p>
@@ -1016,6 +1046,7 @@ function AdminDashboard({ doctor, onLogout }) {
                   userType="doctor"
                   patientId={selectedConsultationPatient.id}
                   doctorId={doctor.id}
+                  sessionProof={doctor.session_proof || ''}
                   onEndCall={handleDoctorEndConsultation}
                 />
                 <div className="mt-5 rounded-3xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-950 shadow-sm">
@@ -1028,6 +1059,7 @@ function AdminDashboard({ doctor, onLogout }) {
                     patientId={selectedConsultationPatient.id}
                     doctorId={doctor.id}
                     userType="doctor"
+                    sessionProof={doctor.session_proof || ''}
                     compact
                   />
                 </div>
@@ -1068,13 +1100,13 @@ function AdminDashboard({ doctor, onLogout }) {
                 </div>
 
                 {activeConsultTool === 'chat' && (
-                  <ChatPanel consultationId={selectedConsultation.id} userId={doctor.id} userType="doctor" recipientId={selectedConsultationPatient.id} recipientType="patient" patientId={selectedConsultationPatient.id} doctorId={doctor.id} />
+                  <ChatPanel consultationId={selectedConsultation.id} userId={doctor.id} userType="doctor" sessionProof={doctor.session_proof || ''} recipientId={selectedConsultationPatient.id} recipientType="patient" patientId={selectedConsultationPatient.id} doctorId={doctor.id} />
                 )}
                 {activeConsultTool === 'vitals' && (
-                  <VitalParametersMonitor consultationId={selectedConsultation.id} patientId={selectedConsultationPatient.id} doctorId={doctor.id} userType="doctor" />
+                  <VitalParametersMonitor consultationId={selectedConsultation.id} patientId={selectedConsultationPatient.id} doctorId={doctor.id} userType="doctor" sessionProof={doctor.session_proof || ''} />
                 )}
                 {activeConsultTool === 'notes' && (
-                  <DoctorPatientNotes patientId={selectedConsultationPatient.id} doctorId={doctor.id} consultationId={selectedConsultation.id} />
+                  <DoctorPatientNotes patientId={selectedConsultationPatient.id} doctorId={doctor.id} consultationId={selectedConsultation.id} sessionProof={doctor.session_proof || ''} />
                 )}
                 {activeConsultTool === 'prescription' && (
                   <PrescriptionManager mode="doctor" consultationId={selectedConsultation.id} patientId={selectedConsultationPatient.id} patientName={selectedConsultationPatient.name} doctor={doctor} facilityId={selectedConsultation.facility_id} />
@@ -1086,7 +1118,7 @@ function AdminDashboard({ doctor, onLogout }) {
                   <DoctorSpecialtyReferralPanel doctor={doctor} patient={selectedConsultationPatient} consultationId={selectedConsultation.id} />
                 )}
                 {activeConsultTool === 'record' && (
-                  <PatientRecordReview initialPatientId={selectedConsultationPatient.id} autoLoad />
+                  <PatientRecordReview initialPatientId={selectedConsultationPatient.id} autoLoad doctorId={doctor.id} sessionProof={doctor.session_proof || ''} />
                 )}
                 {activeConsultTool === 'health-passport' && (
                   <AdvancedHealthOS
@@ -1116,7 +1148,7 @@ function AdminDashboard({ doctor, onLogout }) {
 
       {/* Notifications Tab */}
       {activeTab === 'notifications' && (
-        <NotificationCenter userId={doctor.id} userType="doctor" />
+        <NotificationCenter userId={doctor.id} userType="doctor" sessionProof={doctor.session_proof || ''} />
       )}
     </section>
   )
